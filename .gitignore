@@ -1,0 +1,5 @@
+build/
+app/Sources/Secrets.swift
+*.conf
+token.json
+.DS_Store
