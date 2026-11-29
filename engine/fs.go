@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -192,7 +193,17 @@ func mount(e *Engine, t *Tree, mountpoint string, opts []string) bool {
 	host := fuse.NewFileSystemHost(newGFS(e, t))
 	host.SetCapReaddirPlus(true)
 	onSignal(func() { host.Unmount() })
-	args := []string{"-o", "ro", "-o", "volname=StreamMount", "-o", "fsname=streammount"}
+	// location= is the name Finder shows under Locations (FUSE-T's default is
+	// "fuse-t", shared with every other FUSE-T mount).
+	args := []string{"-o", "ro", "-o", "volname=StreamMount", "-o", "fsname=streammount",
+		"-o", "location=StreamMount"}
+	// Use the app icon for the volume when running from inside StreamMount.app.
+	if exe, err := os.Executable(); err == nil {
+		icon := filepath.Join(filepath.Dir(exe), "..", "Resources", "AppIcon.icns")
+		if _, err := os.Stat(icon); err == nil {
+			args = append(args, "-o", "iconpath="+filepath.Clean(icon))
+		}
+	}
 	for _, o := range opts {
 		args = append(args, "-o", o)
 	}
