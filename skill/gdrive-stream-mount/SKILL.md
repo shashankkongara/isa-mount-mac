@@ -60,6 +60,31 @@ Installed on the Mac:
 5. IINA tuning (`defaults write com.colliderli.iina` `enableThumbnailPreview`/`playlistAutoAdd`/`playlistShowMetadata` false). The app has an "Optimize IINA" button.
 6. Proven: 91 GB HEVC remux in IINA, seeks to 50% and 80% with zero `paused_for_cache`. **Open issue:** occasional short buffering pauses. Ideas: hedged duplicate request for late urgent blocks, a bigger initial window once playing, more workers, FUSE-T `rwsize`.
 
+## Diagnosing "lag" reports (2026-11-29)
+
+The user reported "a lot of lag in audio and video" on a 13.9 GB 4K NF WEB-DL
+(about 1.5 MB/s). Measure **both layers** before blaming or fixing the engine:
+
+1. **Data delivery (StreamMount):** `scripts/playback_health.py "<file>"`. If
+   `paused_for_cache` stays False with a healthy buffer and there are no dropped
+   frames, StreamMount and decoding are fine. They were: 100+ s buffered, 0 drops,
+   avsync 0, a seek to 50 % resumed immediately.
+2. **The user's real setup:** which player they actually use, and where the sound goes:
+   - `ps -axo comm | grep -iE "IINA|ISA|Movist|VLC|Infuse|QuickTime"` (they had ISA Player,
+     Infuse, Movist Pro and VLC all open);
+   - `system_profiler SPAudioDataType` → the "Default Output Device: Yes" block;
+   - `system_profiler SPDisplaysDataType` → AirPlay mirroring.
+3. **Root cause found:** the default audio output was **AirPlay**, which adds about 2 s of
+   output latency. QuickTime/Apple TV/Infuse compensate; VLC and some other players
+   don't, so the sound lags the picture and starts and seeks feel slow. mpv's `avsync`
+   doesn't include this latency, which is why a muted IINA test can't see it.
+4. Fixes to suggest: confirm by switching output to MacBook speakers (Control Center →
+   Sound); use Infuse or QuickTime with AirPlay; or set an audio delay (IINA Audio →
+   Audio Delay, VLC Audio → Track Synchronization, Movist Audio → Sync).
+
+**Why it was missed:** every earlier test muted audio and used IINA only. Always test
+with the user's player and audio route before concluding "it works".
+
 ## StreamMount-specific lessons (don't repeat these)
 
 **Building on the user's Mac (Command Line Tools only, no Xcode, macOS 27):**
@@ -88,6 +113,8 @@ Installed on the Mac:
 
 ## Working with the user's Mac from a cloud session
 
+- If the session's cloud worker restarts, the Mac detaches: `list_computer_folders`, then
+  `request_computer_folder` for `GDrive_Mount` (the user approves), then retry.
 - Attaching any repo (`add_repo`) makes the Mac refuse calls until the user re-approves (`confirm_repository_trust`), then `list_computer_folders` again.
 - The Mac's auto-mode classifier **blocks** some commands even when the user asked:
   - `rm -rf /Applications/...` (use `osascript -e 'quit app "StreamMount"'` + `ditto build/... /Applications/StreamMount.app`),
@@ -106,5 +133,5 @@ Installed on the Mac:
 2. Sync changed files to `~/Documents/Projects/StreamMount` and verify md5.
 3. On the Mac: `bash build.sh`, quit the app, `ditto` the build into `/Applications`, `open` it.
 4. Engine changes need an engine restart (check playback first). App-only changes don't.
-5. Verify: `mount | grep -i streammount`, `curl 127.0.0.1:5574/status`, the window/front checks, and `scripts/iina_seek_test.py` / `play_sim.py` for streaming.
+5. Verify: `mount | grep -i streammount`, `curl 127.0.0.1:5574/status`, the window/front checks, and `scripts/playback_health.py` (preferred), `iina_seek_test.py` or `play_sim.py` for streaming.
 6. Commit + push in the container copy. Update the README (+ diagrams) and this skill (repo `skill/` and `~/.claude/skills/gdrive-stream-mount` on the Mac).
