@@ -1,15 +1,25 @@
 ---
 name: gdrive-stream-mount
-description: Build, install, debug, or improve StreamMount, the user's macOS app that mounts Google Drive (shared drives, My Drive, shared folders, pasted links) read-only in Finder and streams huge 4K videos (Go engine on FUSE-T + SwiftUI app), and its retired predecessor GDriveMount. Use when the user mentions StreamMount, GDriveMount, gdstream, ~/StreamMount, ~/GDrive, streaming Google Drive videos on a Mac, buffering or stuck seeking in IINA/Movist/Infuse, FUSE-T, the Finder sidebar/Locations entry for the drive, the app's Dock/window behaviour, its icon, Google sign-in/client ID, or rebuilding/reinstalling it.
+description: Build, install, debug, or improve ISA Mount (formerly StreamMount), the user's macOS app that mounts Google Drive (shared drives, My Drive, shared folders, pasted links) read-only in Finder and streams huge 4K videos (Go engine on FUSE-T + SwiftUI app), and its retired predecessor GDriveMount. Use when the user mentions ISA Mount, StreamMount, GDriveMount, gdstream, ~/ISA Mount, ~/StreamMount, ~/GDrive, streaming Google Drive videos on a Mac, buffering or stuck seeking in IINA/Movist/Infuse, FUSE-T, the Finder sidebar/Locations entry for the drive, the app's Dock/window behaviour, its icon, Google sign-in/client ID, or rebuilding/reinstalling it.
 ---
 
-# StreamMount (and GDriveMount v1): Google Drive streaming on macOS
+# ISA Mount (formerly StreamMount; and GDriveMount v1): Google Drive streaming on macOS
 
 Everything learned building this with the user. Read it fully before changing
 anything: most "obvious" fixes were tried and failed for the reasons below.
 
 ## Current state (2026-11-29)
 
+- **Renamed StreamMount → ISA Mount (2.1.0).** User-visible: app `/Applications/ISA Mount.app`
+  (executable `ISA Mount`; window, menu and text), mount folder `~/ISA Mount` (the app passes
+  `-mount` in the agent plist), group label "ISA Mount", `ISA Mount.dmg`, build at
+  `build/ISAMount.noindex/`. **Kept internal** so the existing sign-in and config keep
+  working: bundle id `com.streammount.app`, `~/Library/Application Support/StreamMount`,
+  agent `com.streammount.engine`, port 5574, cache/log names, engine binary
+  `streammount-engine`, Swift type `StreamMountApp`, repo `streammount-mac`. The app
+  `rmdir`s the old `~/StreamMount` only when empty and unmounted. The old
+  `/Applications/StreamMount.app` must be trashed by the user (rm is blocked).
+- In the notes below, "StreamMount" means the same app (ISA Mount).
 - **StreamMount** is the only app in use. Repo: `github.com/shashankkongara/streammount-mac`
   (public). Mac working copy: `~/Documents/Projects/StreamMount` (**not** a git checkout;
   files were copied over by hand and verified with md5).
@@ -36,10 +46,10 @@ anything: most "obvious" fixes were tried and failed for the reasons below.
 | `docs/images/*.svg` | README diagrams and the icon source |
 
 Installed on the Mac:
-- `/Applications/StreamMount.app` (engine at `Contents/Helpers/streammount-engine`).
+- `/Applications/ISA Mount.app` (engine at `Contents/Helpers/streammount-engine`).
 - `~/Library/Application Support/StreamMount/{config.json,token.json}` (mode 600; token = refresh token, **never print**).
 - `~/Library/LaunchAgents/com.streammount.engine.plist` (KeepAlive). Logs: `~/Library/Logs/StreamMount.log`. Cache: `~/Library/Caches/StreamMount/blocks` (wiped at every engine start).
-- Mount point `~/StreamMount`; status JSON at `curl -s 127.0.0.1:5574/status`.
+- Mount point `~/ISA Mount` (was `~/StreamMount`); status JSON at `curl -s 127.0.0.1:5574/status`.
 
 ## User preferences (feedback received)
 
@@ -103,7 +113,7 @@ with the user's player and audio route before concluding "it works".
 - The app was `LSUIElement` (menu-bar only); the user wanted it in the Dock, so that flag was removed.
 - SwiftUI doesn't reopen a suppressed `Window` scene on a Dock click, and `openWindow` + `activate` alone left the window **behind** other apps. The fix (`WindowOpener.show`): find the window (`identifier` prefix "main"), deminiaturize, `NSApp.activate(ignoringOtherApps:)`, `makeKeyAndOrderFront`, `orderFrontRegardless`. If there's no window, call `openWindow` (captured from the always-rendered MenuBarExtra label) and front it after 50 ms and 250 ms. `applicationShouldHandleReopen` always calls it and returns false.
 - **Test cold launches too, not only re-opens.** A launch after Quit gets no reopen event, and `.defaultLaunchBehavior(.suppressed)` keeps the window hidden. `applicationDidFinishLaunching` now calls `WindowOpener.show()` unless the launch Apple event says `keyAELaunchedAsLogInItem` (login stays quiet in the menu bar). `show()` retries for up to 2 s until the MenuBarExtra label has provided `openWindow`.
-- **Icon changes don't show in the Dock** until the icon cache refreshes, even when the installed `AppIcon.icns` is new (check its md5). Bump `CFBundleVersion`, `touch` the bundle, run `lsregister -f /Applications/StreamMount.app`, then restart the Dock. `killall Dock` is blocked by the Mac's classifier, so ask the user to run it.
+- **Icon changes don't show in the Dock** until the icon cache refreshes, even when the installed `AppIcon.icns` is new (check its md5). Bump `CFBundleVersion`, `touch` the bundle, run `lsregister -f "/Applications/ISA Mount.app"`, then restart the Dock. `killall Dock` is blocked by the Mac's classifier, so ask the user to run it.
 - Verify without screen access: `scripts/window_check.swift` (window count) + `lsappinfo info -only name $(lsappinfo front)` (frontmost app). `screencapture` and System Events are denied.
 
 **UI reliability:**
@@ -117,7 +127,7 @@ with the user's player and audio route before concluding "it works".
   `request_computer_folder` for `GDrive_Mount` (the user approves), then retry.
 - Attaching any repo (`add_repo`) makes the Mac refuse calls until the user re-approves (`confirm_repository_trust`), then `list_computer_folders` again.
 - The Mac's auto-mode classifier **blocks** some commands even when the user asked:
-  - `rm -rf /Applications/...` (use `osascript -e 'quit app "StreamMount"'` + `ditto build/... /Applications/StreamMount.app`),
+  - `rm -rf /Applications/...` (use `osascript -e 'quit app "ISA Mount"'` + `ditto "build/ISAMount.noindex/ISA Mount.app" "/Applications/ISA Mount.app"`),
   - editing Dock prefs (`defaults write com.apple.dock`) and `killall Dock`,
   - reading `/etc/hosts`,
   - `gdrivemount uninstall`,

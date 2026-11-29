@@ -199,7 +199,7 @@ func mount(e *Engine, t *Tree, mountpoint string, opts []string) bool {
 	// shows under the volume name (e.g. "sai_drive").
 	args := []string{"-o", "ro", "-o", "volname=" + label, "-o", "fsname=streammount",
 		"-o", "nobrowse"}
-	// Use the app icon for the volume when running from inside StreamMount.app.
+	// Use the app icon for the volume when running from inside ISA Mount.app.
 	if exe, err := os.Executable(); err == nil {
 		icon := filepath.Join(filepath.Dir(exe), "..", "Resources", "AppIcon.icns")
 		if _, err := os.Stat(icon); err == nil {

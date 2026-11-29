@@ -159,16 +159,16 @@ final class LoopbackServer: @unchecked Sendable {
             let items = URLComponents(string: "http://127.0.0.1" + target)?.queryItems ?? []
             func q(_ k: String) -> String? { items.first { $0.name == k }?.value }
 
-            var body = "<h2>StreamMount</h2><p>Nothing to see here.</p>"
+            var body = "<h2>ISA Mount</h2><p>Nothing to see here.</p>"
             var status = "404 Not Found"
             if let err = q("error") {
                 status = "200 OK"
-                body = page("Sign-in cancelled", "You can close this tab and try again in StreamMount.")
+                body = page("Sign-in cancelled", "You can close this tab and try again in ISA Mount.")
                 self.deliver(.failure(GoogleAuth.AuthError.denied(err)))
             } else if let code = q("code") {
                 status = "200 OK"
                 if q("state") == self.state {
-                    body = page("You're signed in", "You can close this tab and go back to StreamMount.")
+                    body = page("You're signed in", "You can close this tab and go back to ISA Mount.")
                     self.deliver(.success(code))
                 } else {
                     body = page("Sign-in failed", "Security check failed. Please try again.")
@@ -182,7 +182,7 @@ final class LoopbackServer: @unchecked Sendable {
 
     private func page(_ title: String, _ text: String) -> String {
         """
-        <!doctype html><meta charset="utf-8"><title>StreamMount</title>
+        <!doctype html><meta charset="utf-8"><title>ISA Mount</title>
         <body style="font-family:-apple-system,sans-serif;display:grid;place-items:center;height:90vh;color:#222">
         <div style="text-align:center"><h1 style="font-weight:600">\(title)</h1><p>\(text)</p></div></body>
         """

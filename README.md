@@ -1,8 +1,10 @@
 <p align="center">
-  <img src="docs/images/icon.svg" width="112" alt="StreamMount icon">
+  <img src="docs/images/icon.svg" width="112" alt="ISA Mount icon">
 </p>
 
-<h1 align="center">StreamMount</h1>
+<h1 align="center">ISA Mount</h1>
+
+<p align="center"><sub>Formerly StreamMount</sub></p>
 
 <p align="center">
   <b>Watch videos from Google Drive on your Mac, straight from Finder, without downloading them first.</b><br>
@@ -12,17 +14,17 @@
 
 ---
 
-StreamMount is **version 2** of [GDriveMount](https://github.com/shashankkongara/gdrive-mount-mac).
+ISA Mount is **version 2** of [GDriveMount](https://github.com/shashankkongara/gdrive-mount-mac).
 It packs everything that used to be scripts into **one Mac app**:
 
 - **No Terminal and no client ID to type.** Install, sign in with Google, pick your drives.
-- **Several drives or folders at once**, each a folder under `~/StreamMount`.
+- **Several drives or folders at once**, each a folder under `~/ISA Mount`.
 - **Read-only:** nothing on your Drive can be changed or deleted.
 - **The same streaming engine** that plays 90 GB remuxes smoothly in GDriveMount.
 - **A menu bar icon** with status, speed and what's playing.
 - **Replaces GDriveMount.** It can also run next to it without touching it.
 
-<p align="center"><img src="docs/images/finder.svg" alt="StreamMount in Finder and the menu bar panel" width="900"></p>
+<p align="center"><img src="docs/images/finder.svg" alt="ISA Mount in Finder and the menu bar panel" width="900"></p>
 
 ## Contents
 
@@ -41,11 +43,11 @@ It packs everything that used to be scripts into **one Mac app**:
 
 You need **macOS 15 or newer**.
 
-1. Get **`StreamMount.dmg`** (see [Building from source](#6-building-from-source), or a
+1. Get **`ISA Mount.dmg`** (see [Building from source](#6-building-from-source), or a
    Release on this repo if there is one) and double-click it.
-2. **Drag StreamMount into Applications.** It must run from Applications, because the
+2. **Drag ISA Mount into Applications.** It must run from Applications, because the
    background engine is started from there.
-3. **The first time only:** in Applications, **right-click StreamMount → Open → Open**.
+3. **The first time only:** in Applications, **right-click ISA Mount → Open → Open**.
    - macOS asks this because the app isn't signed with a paid Apple developer account.
    - After the first time it opens normally.
    - If macOS refuses outright, go to **System Settings → Privacy & Security**, scroll down
@@ -61,7 +63,7 @@ The setup window walks you through three steps. Any step that's already done is 
 
 ```mermaid
 flowchart LR
-    A([Open StreamMount]) --> B{FUSE-T<br/>installed?}
+    A([Open ISA Mount]) --> B{FUSE-T<br/>installed?}
     B -- no --> C[Step 1<br/>Download and install FUSE-T<br/><i>Mac password, once</i>]
     C --> B
     B -- yes --> D{Signed in<br/>to Google?}
@@ -69,20 +71,20 @@ flowchart LR
     E --> D
     D -- yes --> F{Anything<br/>chosen?}
     F -- no --> G[Step 3<br/>Choose drives / folders<br/>or paste a link]
-    G --> H([Mounted in Finder<br/>~/StreamMount])
+    G --> H([Mounted in Finder<br/>~/ISA Mount])
     F -- yes --> H
 ```
 
 **Step 1: FUSE-T.** This is the free driver that lets an app appear as a folder in Finder.
-StreamMount downloads the official signed installer and opens it. Click through it and enter
+ISA Mount downloads the official signed installer and opens it. Click through it and enter
 your Mac password. The page moves on by itself when it's done.
 
 **Step 2: Sign in with Google.** Your browser opens Google's sign-in page.
 - Choose your account and allow **read-only** access.
 - Google may show **"Google hasn't verified this app"**. That's expected for this app: click
-  **Advanced → Go to GDriveMount**. (The sign-in screen says GDriveMount because StreamMount
+  **Advanced → Go to GDriveMount**. (The sign-in screen says GDriveMount because ISA Mount
   uses the same Google project.)
-- When the tab says *"You're signed in"*, close it and go back to StreamMount.
+- When the tab says *"You're signed in"*, close it and go back to ISA Mount.
 
 **Step 3: Choose what to show in Finder.**
 - **Choose from Google Drive…** opens a browser with three sections: **My Drive**,
@@ -90,25 +92,25 @@ your Mac password. The page moves on by itself when it's done.
   - Click **Add** next to anything to mount it.
   - Click a name to open it and add a folder inside it.
 - **Or paste a Google Drive folder link** (`https://drive.google.com/drive/folders/…`) into the
-  box and click **Add**. StreamMount looks up its real name.
+  box and click **Add**. ISA Mount looks up its real name.
 
 **Where it shows up in Finder:**
 - **One item added:** your home folder shows it under the item's own name (for example a shared
   drive called *Movies* appears as **Movies**), with its files directly inside.
-- **Several items:** they're grouped in one **StreamMount** folder, one subfolder per item.
+- **Several items:** they're grouped in one **ISA Mount** folder, one subfolder per item.
 - **Keep it in the sidebar:** click **Open in Finder** in the app, then drag the folder from your
   home folder into Finder's sidebar (Favorites). macOS doesn't let apps add sidebar items
   themselves, so this one-time drag is up to you.
-- StreamMount doesn't add a "fuse-t"/"localhost" server entry under Locations.
+- ISA Mount doesn't add a "fuse-t"/"localhost" server entry under Locations.
 
 ## 3. Everyday use
 
-- **Watch:** open `~/StreamMount`, right-click a video and choose **Open With → IINA** (or Movist,
+- **Watch:** open `~/ISA Mount`, right-click a video and choose **Open With → IINA** (or Movist,
   VLC or QuickTime). It starts in a few seconds. Jump anywhere and it resumes within a few seconds.
-- **It's automatic:** the drive mounts again at every login, even if the StreamMount app isn't
-  open. Turn on **Open StreamMount at login** in Settings if you want the menu bar icon too.
+- **It's automatic:** the drive mounts again at every login, even if the ISA Mount app isn't
+  open. Turn on **Open ISA Mount at login** in Settings if you want the menu bar icon too.
 - **Dock icon:** click it to bring the Drives & settings window to the front, even if it's
-  hidden behind other windows. Closing the window keeps StreamMount in the menu bar;
+  hidden behind other windows. Closing the window keeps ISA Mount in the menu bar;
   **Quit** closes the app, but the drive stays mounted.
 
 ### Menu bar icon
@@ -123,7 +125,7 @@ your Mac password. The page moves on by itself when it's done.
 The panel shows:
 - your account, and each mounted item (click one to open it in Finder),
 - download speed, cache size, and the file that's playing,
-- **Open StreamMount folder**, **Drives & settings…**, **Mount/Unmount**,
+- **Open ISA Mount folder**, **Drives & settings…**, **Mount/Unmount**,
   **Restart (clears cache)**, **Show log**, **Quit**.
 
 ### Drives & settings window
@@ -132,7 +134,7 @@ The panel shows:
 |---|---|
 | **In Finder** | Your mounted items. **−** removes one; the folder icon opens it. Add more with **Choose from Google Drive…** or a pasted link. Changes apply right away. |
 | **Cache size** | *Automatic* (25% of free space, 20–150 GB) or a fixed size. Only watched parts are stored, and **the cache is wiped at every restart**. |
-| **Open StreamMount at login** | Shows the menu bar icon after login. (The drive mounts either way.) |
+| **Open ISA Mount at login** | Shows the menu bar icon after login. (The drive mounts either way.) |
 | **Optimize IINA for streaming** | Turns off three IINA features that read dozens of files at once on a network drive ([why](#why-optimize-iina)). |
 | **Advanced** | Use **your own Google client ID** instead of the built-in one, restart the engine, open the log. |
 | **Sign out** | Unmounts everything and forgets your Google login. |
@@ -143,16 +145,16 @@ The panel shows:
 
 <p align="center"><img src="docs/images/architecture.svg" alt="Architecture: player, macOS, FUSE-T, engine, cache, Google Drive, app" width="900"></p>
 
-StreamMount is two programs in one app bundle:
+ISA Mount is two programs in one app bundle:
 
 | Part | Written in | Job |
 |---|---|---|
-| **StreamMount.app** | Swift / SwiftUI | Setup, Google sign-in, picking drives, settings, menu bar. It **controls** the engine but doesn't stream anything itself. |
+| **ISA Mount.app** | Swift / SwiftUI | Setup, Google sign-in, picking drives, settings, menu bar. It **controls** the engine but doesn't stream anything itself. |
 | **streammount-engine** (inside the app, in `Contents/Helpers/`) | Go | The streaming file system. Runs in the background and keeps running after you quit the app. |
 
 ```mermaid
 flowchart TB
-    subgraph APP["StreamMount.app (what you click)"]
+    subgraph APP["ISA Mount.app (what you click)"]
         UI[Setup & settings window]
         MB[Menu bar panel]
         AUTH[Google sign-in]
@@ -165,7 +167,7 @@ flowchart TB
     end
     subgraph BG["Background (no window)"]
         LD[launchd] --> ENG[streammount-engine]
-        ENG --> MNT[(~/StreamMount)]
+        ENG --> MNT[(~/ISA Mount)]
     end
     AUTH --> TOK
     PICK --> CFG
@@ -179,19 +181,19 @@ flowchart TB
 ### Signing in with Google, without a client ID
 
 Every app that reads Google Drive needs an OAuth **client ID**, its identity with Google.
-StreamMount ships with one built in: the GDriveMount project, which is published.
+ISA Mount ships with one built in: the GDriveMount project, which is published.
 That's how Cyberduck, rclone and similar tools work too. Google treats a desktop app's client
 secret as not truly secret, so embedding it is the standard approach. It's kept out of this
 repository (see [Building from source](#6-building-from-source)).
 
 The sign-in uses Google's recommended flow for desktop apps: **your normal browser + a one-time
-local web page + PKCE**. StreamMount never sees your Google password.
+local web page + PKCE**. ISA Mount never sees your Google password.
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor You
-    participant App as StreamMount
+    participant App as ISA Mount
     participant Browser
     participant Google
     App->>App: start a one-time web server on 127.0.0.1:<random port><br/>make a secret "code verifier" (PKCE)
@@ -225,9 +227,9 @@ helpers:
 
 Every name is different, so the two never touch each other:
 
-| | GDriveMount (v1) | StreamMount (v2) |
+| | GDriveMount (v1) | ISA Mount (v2) |
 |---|---|---|
-| Folder | `~/GDrive` | `~/StreamMount/…` |
+| Folder | `~/GDrive` | `~/ISA Mount/…` |
 | Background agent | `com.gdrivemount.agent` | `com.streammount.engine` |
 | Status port | 5573 | 5574 |
 | Settings and login | `~/Library/Application Support/GDriveMount/rclone.conf` | `~/Library/Application Support/StreamMount/{config,token}.json` |
@@ -313,7 +315,7 @@ downloads cancelled.
 
 ### Why optimize IINA
 
-| IINA setting | On a network drive it… | StreamMount sets |
+| IINA setting | On a network drive it… | ISA Mount sets |
 |---|---|---|
 | Seek-bar thumbnail preview | reads dozens of spots across the movie when it opens | off |
 | Auto-add files in the same folder to the playlist | opens **every video in the folder** | off |
@@ -327,7 +329,7 @@ You can turn them back on in IINA's settings any time.
 - Downloaded pieces live in `~/Library/Caches/StreamMount/blocks`, and the **engine deletes them
   every time it starts**: after every restart, and when you click *Restart* or change drives.
 - If the cache goes over its size limit, the least recently watched closed videos are removed.
-- StreamMount only ever requests **read-only** Drive access. Your login is in `token.json`,
+- ISA Mount only ever requests **read-only** Drive access. Your login is in `token.json`,
   readable only by your user account.
 
 ---
@@ -350,7 +352,7 @@ cd streammount-mac
 STREAMMOUNT_CLIENT_ID="…apps.googleusercontent.com" STREAMMOUNT_CLIENT_SECRET="…" bash build.sh
 ```
 
-This produces `build/StreamMount.noindex/StreamMount.app` and `build/StreamMount.dmg`.
+This produces `build/ISAMount.noindex/ISA Mount.app` and `build/ISA Mount.dmg`.
 (The `.noindex` folder keeps Spotlight from listing a second copy of the app next to the one in Applications.)
 
 - **The Google client** is written to `app/Sources/Secrets.swift`, which git ignores. If
@@ -363,8 +365,8 @@ This produces `build/StreamMount.noindex/StreamMount.app` and `build/StreamMount
 
 | Problem | Fix |
 |---|---|
-| "StreamMount can't be opened" | Right-click → **Open → Open**, or **System Settings → Privacy & Security → Open Anyway**. |
-| Orange banner "Move StreamMount to Applications" | Drag it into Applications and open it from there. |
+| "ISA Mount can't be opened" | Right-click → **Open → Open**, or **System Settings → Privacy & Security → Open Anyway**. |
+| Orange banner "Move ISA Mount to Applications" | Drag it into Applications and open it from there. |
 | Icon shows **!** | Menu bar → **Sign in again…** |
 | Folder empty or not mounted | Menu bar → **Restart**. Then **Show log** and look at the last lines. |
 | "Google hasn't verified this app" | Expected: **Advanced → Go to GDriveMount → Allow**. |
@@ -379,8 +381,8 @@ This produces `build/StreamMount.noindex/StreamMount.app` and `build/StreamMount
 | `engine/` | The streaming engine (Go). `engine.go` (blocks, streams, scheduler), `drive.go` (Google API), `tree.go` (folders), `fs.go` (FUSE), `config.go`, `main.go` |
 | `build.sh` | Builds the app and the DMG |
 | `docs/images/` | The app icon (`icon.svg`) and the diagrams in this README |
-| `skill/gdrive-stream-mount/` | A Claude Code skill: everything learned building StreamMount and its predecessor, with test scripts (IINA seek test, player simulator, window check) |
+| `skill/gdrive-stream-mount/` | A Claude Code skill: everything learned building ISA Mount and its predecessor, with test scripts (IINA seek test, player simulator, window check) |
 
 ---
 
-<sub>StreamMount is a personal project and isn't affiliated with Google. Google Drive is a trademark of Google LLC.</sub>
+<sub>ISA Mount is a personal project and isn't affiliated with Google. Google Drive is a trademark of Google LLC.</sub>

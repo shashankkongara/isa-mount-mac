@@ -139,12 +139,12 @@ func (t *Tree) refresh(id string) {
 }
 
 // Label is the name Finder shows for the mount: the item's own name when
-// there is one item, "StreamMount" when several are grouped.
+// there is one item, "ISA Mount" when several are grouped.
 func (t *Tree) Label() string {
 	if len(t.top) == 1 {
 		return t.top[0].Name
 	}
-	return "StreamMount"
+	return "ISA Mount"
 }
 
 // Lookup resolves a slash-separated path.

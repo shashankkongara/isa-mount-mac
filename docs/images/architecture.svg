@@ -8,7 +8,7 @@
     </marker>
   </defs>
   <rect width="960" height="460" fill="#ffffff"/>
-  <text x="480" y="34" text-anchor="middle" font-size="20" font-weight="700" fill="#111827">How StreamMount fits together</text>
+  <text x="480" y="34" text-anchor="middle" font-size="20" font-weight="700" fill="#111827">How ISA Mount fits together</text>
 
   <!-- Your Mac boundary -->
   <rect x="20" y="56" width="700" height="384" rx="16" fill="#F8FAFC" stroke="#CBD5E1" stroke-dasharray="6 5"/>
@@ -22,7 +22,7 @@
   <!-- Finder / macOS -->
   <rect x="270" y="104" width="180" height="84" rx="12" fill="#F1F5F9" stroke="#64748B" stroke-width="2"/>
   <text x="360" y="134" text-anchor="middle" font-size="16" font-weight="600" fill="#1F2937">macOS + Finder</text>
-  <text x="360" y="155" text-anchor="middle" font-size="13" fill="#374151">~/StreamMount/…</text>
+  <text x="360" y="155" text-anchor="middle" font-size="13" fill="#374151">~/ISA Mount/…</text>
   <text x="360" y="174" text-anchor="middle" font-size="12" fill="#6B7280">looks like a normal folder</text>
 
   <!-- FUSE-T -->
@@ -60,7 +60,7 @@
 
   <!-- Menu bar app -->
   <rect x="760" y="104" width="180" height="84" rx="12" fill="#EEF2FF" stroke="#6366F1" stroke-width="2"/>
-  <text x="850" y="134" text-anchor="middle" font-size="16" font-weight="600" fill="#312E81">StreamMount app</text>
+  <text x="850" y="134" text-anchor="middle" font-size="16" font-weight="600" fill="#312E81">ISA Mount app</text>
   <text x="850" y="155" text-anchor="middle" font-size="13" fill="#3730A3">setup · sign-in ·</text>
   <text x="850" y="174" text-anchor="middle" font-size="13" fill="#3730A3">drives · menu bar</text>
 

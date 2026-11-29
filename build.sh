@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds StreamMount.app and StreamMount.dmg into ./build
+# Builds "ISA Mount.app" and "ISA Mount.dmg" into ./build
 #
 # Needs: Xcode Command Line Tools (swiftc), Go 1.24+ (downloaded automatically
 # if missing), FUSE-T headers at /usr/local/include/fuse (install FUSE-T once).
@@ -11,7 +11,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 BUILD="$ROOT/build"
-APP="$BUILD/StreamMount.noindex/StreamMount.app"   # .noindex: keep Spotlight from listing a second copy
+APP="$BUILD/ISAMount.noindex/ISA Mount.app"   # .noindex: keep Spotlight from listing a second copy
 ARCH="$(uname -m)"; [ "$ARCH" = "arm64" ] && GOARCH=arm64 || GOARCH=amd64
 GO_VERSION=1.24.7
 say() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
@@ -54,7 +54,7 @@ if [ -z "$GO" ]; then
 fi
 
 # ---- Bundle ---------------------------------------------------------------
-rm -rf "$APP" "$BUILD/StreamMount.app"
+rm -rf "$APP" "$BUILD/StreamMount.app" "$BUILD/StreamMount.noindex"
 mkdir -p "$(dirname "$APP")"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
 cp "$ROOT/app/Info.plist" "$APP/Contents/Info.plist"
@@ -65,7 +65,7 @@ say "Building engine"
 
 say "Building app"
 xcrun swiftc -O -parse-as-library -swift-version 5 -target "$ARCH-apple-macos15.0" \
-  -o "$APP/Contents/MacOS/StreamMount" "$ROOT"/app/Sources/*.swift
+  -o "$APP/Contents/MacOS/ISA Mount" "$ROOT"/app/Sources/*.swift
 
 say "Rendering icon"
 ICONSET="$BUILD/AppIcon.iconset"
@@ -79,13 +79,13 @@ codesign --force --sign - "$APP"
 
 say "Making DMG"
 STAGE="$BUILD/dmg"
-rm -rf "$STAGE" "$BUILD/StreamMount.dmg"
+rm -rf "$STAGE" "$BUILD/StreamMount.dmg" "$BUILD/ISA Mount.dmg"
 mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -quiet -volname StreamMount -srcfolder "$STAGE" -ov -format UDZO "$BUILD/StreamMount.dmg"
+hdiutil create -quiet -volname "ISA Mount" -srcfolder "$STAGE" -ov -format UDZO "$BUILD/ISA Mount.dmg"
 rm -rf "$STAGE" "$ICONSET"
 
 say "Done"
 echo "  $APP"
-echo "  $BUILD/StreamMount.dmg"
+echo "  $BUILD/ISA Mount.dmg"

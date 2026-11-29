@@ -7,12 +7,12 @@
     <rect width="520" height="250" rx="12" fill="#fff" stroke="#D1D5DB"/>
     <rect width="520" height="34" rx="12" fill="#F3F4F6"/><rect y="20" width="520" height="14" fill="#F3F4F6"/>
     <circle cx="18" cy="17" r="6" fill="#F87171"/><circle cx="36" cy="17" r="6" fill="#FBBF24"/><circle cx="54" cy="17" r="6" fill="#34D399"/>
-    <text x="260" y="22" text-anchor="middle" font-size="13" font-weight="600" fill="#374151">StreamMount</text>
+    <text x="260" y="22" text-anchor="middle" font-size="13" font-weight="600" fill="#374151">ISA Mount</text>
     <rect x="0" y="34" width="130" height="216" fill="#F9FAFB"/>
     <text x="14" y="58" font-size="11" fill="#9CA3AF">Favorites</text>
     <text x="22" y="80" font-size="12" fill="#111827">🏠 Home</text>
     <rect x="8" y="88" width="114" height="22" rx="5" fill="#DBEAFE"/>
-    <text x="22" y="104" font-size="12" fill="#1E3A8A">▶ StreamMount</text>
+    <text x="22" y="104" font-size="12" fill="#1E3A8A">▶ ISA Mount</text>
     <text x="22" y="128" font-size="12" fill="#111827">⬇ Downloads</text>
     <g font-size="12" fill="#111827">
       <text x="150" y="60" fill="#6B7280" font-size="11">Name</text>
@@ -33,7 +33,7 @@
     <rect x="0" y="0" width="330" height="22" fill="#E5E7EB" rx="4"/>
     <text x="300" y="16" font-size="12" text-anchor="end" fill="#111827">⏏︎  ☁︎  Wi-Fi  Sun 9:41</text>
     <rect x="10" y="30" width="310" height="220" rx="12" fill="#fff" stroke="#D1D5DB"/>
-    <text x="28" y="56" font-size="14" font-weight="700" fill="#111827">StreamMount</text>
+    <text x="28" y="56" font-size="14" font-weight="700" fill="#111827">ISA Mount</text>
     <circle cx="250" cy="51" r="5" fill="#22C55E"/><text x="260" y="56" font-size="12" fill="#111827">Mounted</text>
     <text x="28" y="74" font-size="11" fill="#6B7280">you@gmail.com</text>
     <text x="28" y="98" font-size="12" fill="#111827">👥 Movies</text>

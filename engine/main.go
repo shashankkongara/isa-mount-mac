@@ -28,8 +28,8 @@ func onSignal(fn func()) {
 func main() {
 	home, _ := os.UserHomeDir()
 	app := home + "/Library/Application Support/StreamMount"
-	confPath := flag.String("config", app+"/config.json", "config written by the StreamMount app")
-	mnt := flag.String("mount", home+"/StreamMount", "mount point")
+	confPath := flag.String("config", app+"/config.json", "config written by the ISA Mount app")
+	mnt := flag.String("mount", home+"/ISA Mount", "mount point")
 	cacheDir := flag.String("cache", home+"/Library/Caches/StreamMount/blocks", "cache directory (wiped on start)")
 	statusAddr := flag.String("status", "127.0.0.1:5574", "status HTTP address (empty to disable)")
 	fuseOpts := flag.String("o", "", "extra comma-separated FUSE options")
@@ -42,7 +42,7 @@ func main() {
 		log.Fatalf("cannot start: %v", err)
 	}
 	if len(cfg.Mounts) == 0 {
-		log.Fatalf("cannot start: no drives or folders selected (add one in the StreamMount app)")
+		log.Fatalf("cannot start: no drives or folders selected (add one in the ISA Mount app)")
 	}
 	d := NewDrive(cfg.ClientID, cfg.ClientSecret, refresh)
 

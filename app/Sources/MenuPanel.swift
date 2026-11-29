@@ -13,8 +13,8 @@ struct MenuPanel: View {
             HStack {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 30, height: 30)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("StreamMount").font(.headline)
-                    Text(state.config.account_email ?? "~/StreamMount").font(.caption).foregroundStyle(.secondary)
+                    Text("ISA Mount").font(.headline)
+                    Text(state.config.account_email ?? "~/ISA Mount").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 HStack(spacing: 5) {
@@ -25,7 +25,7 @@ struct MenuPanel: View {
 
             if state.authProblem || state.needsSetup {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(state.authProblem ? "Google sign-in expired." : "Finish setting up StreamMount.")
+                    Text(state.authProblem ? "Google sign-in expired." : "Finish setting up ISA Mount.")
                         .font(.callout)
                     Button(state.authProblem ? "Sign in again…" : "Open setup…") {
                         showWindow()
@@ -64,7 +64,7 @@ struct MenuPanel: View {
 
             Divider()
             VStack(alignment: .leading, spacing: 0) {
-                Item(title: "Open StreamMount folder", symbol: "folder") { state.openInFinder() }
+                Item(title: "Open ISA Mount folder", symbol: "folder") { state.openInFinder() }
                     .disabled(!state.mounted)
                 Item(title: "Drives & settings…", symbol: "gearshape") { showWindow() }
                 Item(title: state.mounted ? "Unmount" : "Mount",

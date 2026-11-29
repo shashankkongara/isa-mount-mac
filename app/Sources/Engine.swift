@@ -37,7 +37,7 @@ enum Engine {
     static func writePlist() throws {
         let plist: [String: Any] = [
             "Label": Paths.agentLabel,
-            "ProgramArguments": [Paths.engine.path, "-config", Paths.config.path],
+            "ProgramArguments": [Paths.engine.path, "-config", Paths.config.path, "-mount", Paths.mount.path],
             "RunAtLoad": true,
             "KeepAlive": true,
             "ThrottleInterval": 20,
@@ -78,13 +78,13 @@ enum Engine {
         }
     }
 
-    static func isMounted() -> Bool {
+    static func isMounted(at url: URL = Paths.mount) -> Bool {
         var st = statfs()
-        guard statfs(Paths.mount.path, &st) == 0 else { return false }
+        guard statfs(url.path, &st) == 0 else { return false }
         let on = withUnsafePointer(to: &st.f_mntonname) {
             $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
         }
-        return on == Paths.mount.path
+        return on == url.path
     }
 
     static func status() async -> EngineStatus? {

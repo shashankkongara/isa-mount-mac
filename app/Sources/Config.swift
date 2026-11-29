@@ -5,7 +5,9 @@ enum Paths {
     static let support = home.appendingPathComponent("Library/Application Support/StreamMount")
     static let config = support.appendingPathComponent("config.json")
     static let token = support.appendingPathComponent("token.json")
-    static let mount = home.appendingPathComponent("StreamMount")
+    static let mount = home.appendingPathComponent("ISA Mount")
+    /// Mount point used before the rename to ISA Mount (removed when empty).
+    static let oldMount = home.appendingPathComponent("StreamMount")
     static let log = home.appendingPathComponent("Library/Logs/StreamMount.log")
     static let cache = home.appendingPathComponent("Library/Caches/StreamMount")
     static let agentLabel = "com.streammount.engine"
@@ -14,7 +16,7 @@ enum Paths {
     static let statusURL = URL(string: "http://127.0.0.1:5574/status")!
 }
 
-/// One top-level folder under ~/StreamMount.
+/// One top-level folder under ~/ISA Mount.
 struct MountItem: Codable, Identifiable, Hashable {
     var name: String
     var id: String

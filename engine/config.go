@@ -8,7 +8,7 @@ import (
 	"syscall"
 )
 
-// Config is written by the StreamMount app (config.json, mode 600).
+// Config is written by the ISA Mount app (config.json, mode 600).
 type Config struct {
 	ClientID     string  `json:"client_id"`
 	ClientSecret string  `json:"client_secret"`
@@ -36,17 +36,17 @@ func loadConfig(path string) (*Config, string, error) {
 		return nil, "", fmt.Errorf("config %s: %w", path, err)
 	}
 	if c.ClientID == "" || c.TokenFile == "" {
-		return nil, "", errors.New("config is missing client_id or token_file (sign in with the StreamMount app)")
+		return nil, "", errors.New("config is missing client_id or token_file (sign in with the ISA Mount app)")
 	}
 	tb, err := os.ReadFile(c.TokenFile)
 	if err != nil {
-		return nil, "", fmt.Errorf("token: %w (sign in with the StreamMount app)", err)
+		return nil, "", fmt.Errorf("token: %w (sign in with the ISA Mount app)", err)
 	}
 	var tok struct {
 		RefreshToken string `json:"refresh_token"`
 	}
 	if err := json.Unmarshal(tb, &tok); err != nil || tok.RefreshToken == "" {
-		return nil, "", errors.New("token file has no refresh_token (sign in with the StreamMount app)")
+		return nil, "", errors.New("token file has no refresh_token (sign in with the ISA Mount app)")
 	}
 	if c.AheadMB <= 0 {
 		c.AheadMB = 1024

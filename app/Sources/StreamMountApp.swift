@@ -14,7 +14,7 @@ struct StreamMountApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        Window("StreamMount", id: "main") {
+        Window("ISA Mount", id: "main") {
             MainWindow().environmentObject(state)
         }
         .windowResizability(.contentMinSize)
@@ -92,6 +92,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false // handled
     }
 
-    /// Closing the window keeps StreamMount running in the menu bar.
+    /// Closing the window keeps ISA Mount running in the menu bar.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }

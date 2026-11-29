@@ -106,7 +106,7 @@ func TestTreeSingleMountIsRoot(t *testing.T) {
 		t.Fatalf("nested lookup: %+v %v", n, err)
 	}
 	several := NewTree(fl, []Mount{{Name: "a", ID: "0Adrive"}, {Name: "b", ID: "f1"}}, time.Minute)
-	if several.Label() != "StreamMount" {
+	if several.Label() != "ISA Mount" {
 		t.Fatalf("grouped label = %q", several.Label())
 	}
 }

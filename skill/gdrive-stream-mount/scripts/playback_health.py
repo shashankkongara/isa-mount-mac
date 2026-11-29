@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end playback health in IINA: buffering, dropped frames, A/V sync.
 
-Usage: python3 playback_health.py "/Users/<you>/StreamMount/<movie>.mkv"
+Usage: python3 playback_health.py "/Users/<you>/ISA Mount/<movie>.mkv"
 
 Plays 30 s, seeks to 50 %, plays 24 s, printing every 3 s:
   paused_for_cache  -> True means the player is waiting for data (StreamMount's job)

@@ -30,6 +30,9 @@ final class AppState: ObservableObject {
     }
 
     init() {
+        // Before the rename the drive mounted at ~/StreamMount; remove that folder if it's
+        // empty and not mounted (rmdir never deletes a folder that has anything in it).
+        if !Engine.isMounted(at: Paths.oldMount) { rmdir(Paths.oldMount.path) }
         // Downloaded apps carry a quarantine flag; clear it so launchd may run the bundled engine.
         if inApplications {
             Engine.run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", Bundle.main.bundlePath])

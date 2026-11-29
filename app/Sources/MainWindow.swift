@@ -6,7 +6,7 @@ struct MainWindow: View {
     var body: some View {
         VStack(spacing: 0) {
             if !state.inApplications {
-                Banner(text: "Move StreamMount to your Applications folder, then open it from there.",
+                Banner(text: "Move ISA Mount to your Applications folder, then open it from there.",
                        color: .orange)
             }
             if let err = state.errorMessage {
@@ -65,7 +65,7 @@ struct FuseStep: View {
     var body: some View {
         VStack(spacing: 24) {
             StepHeader(step: "Step 1 of 3", title: "Install the FUSE-T driver",
-                       text: "StreamMount shows Google Drive as a folder in Finder using FUSE-T, a free driver that needs no kernel extension. macOS will ask for your password once.")
+                       text: "ISA Mount shows Google Drive as a folder in Finder using FUSE-T, a free driver that needs no kernel extension. macOS will ask for your password once.")
             Button {
                 state.installFuse()
             } label: {
@@ -85,7 +85,7 @@ struct SignInStep: View {
     var body: some View {
         VStack(spacing: 24) {
             StepHeader(step: "Step 2 of 3", title: "Sign in with Google",
-                       text: "StreamMount only asks for read-only access. Nothing on your Drive can be changed or deleted.")
+                       text: "ISA Mount only asks for read-only access. Nothing on your Drive can be changed or deleted.")
             Button {
                 state.signIn()
             } label: {
@@ -172,13 +172,13 @@ struct ManageView: View {
             } footer: {
                 HStack {
                     Circle().fill(state.mounted ? .green : .secondary).frame(width: 8, height: 8)
-                    Text(state.mounted ? "Mounted at ~/StreamMount" : (state.busy ?? "Not mounted"))
+                    Text(state.mounted ? "Mounted at ~/ISA Mount" : (state.busy ?? "Not mounted"))
                     Spacer()
                     if state.mounted { Button("Open in Finder") { state.openInFinder() }.controlSize(.small) }
                 }
                 .font(.callout)
                 if state.mounted {
-                    Text("Tip: click Open in Finder, then drag the \(state.config.mounts.count == 1 ? state.config.mounts[0].name : "StreamMount") folder from your home folder into Finder's sidebar to keep it one click away.")
+                    Text("Tip: click Open in Finder, then drag the \(state.config.mounts.count == 1 ? state.config.mounts[0].name : "ISA Mount") folder from your home folder into Finder's sidebar to keep it one click away.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -191,7 +191,7 @@ struct ManageView: View {
                 }
                 Text("Only the parts you watch are stored. The cache is cleared every time the Mac restarts.")
                     .font(.caption).foregroundStyle(.secondary)
-                Toggle("Open StreamMount at login", isOn: Binding(get: { state.launchAtLogin },
+                Toggle("Open ISA Mount at login", isOn: Binding(get: { state.launchAtLogin },
                                                                   set: { state.setLaunchAtLogin($0) }))
                 if Players.iinaInstalled {
                     HStack {
