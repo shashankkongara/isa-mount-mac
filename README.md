@@ -14,15 +14,13 @@
 
 ---
 
-ISA Mount is **version 2** of [GDriveMount](https://github.com/shashankkongara/gdrive-mount-mac).
-It packs everything that used to be scripts into **one Mac app**:
+ISA Mount is **one Mac app** that does it all:
 
 - **No Terminal and no client ID to type.** Install, sign in with Google, pick your drives.
 - **Several drives or folders at once**, each a folder under `~/ISA Mount`.
 - **Read-only:** nothing on your Drive can be changed or deleted.
-- **The same streaming engine** that plays 90 GB remuxes smoothly in GDriveMount.
+- **A streaming engine built for video** that plays 90 GB 4K remuxes smoothly, seeking included.
 - **A menu bar icon** with status, speed and what's playing.
-- **Replaces GDriveMount.** It can also run next to it without touching it.
 
 <p align="center"><img src="docs/images/finder.svg" alt="ISA Mount in Finder and the menu bar panel" width="900"></p>
 
@@ -82,8 +80,8 @@ your Mac password. The page moves on by itself when it's done.
 **Step 2: Sign in with Google.** Your browser opens Google's sign-in page.
 - Choose your account and allow **read-only** access.
 - Google may show **"Google hasn't verified this app"**. That's expected for this app: click
-  **Advanced → Go to GDriveMount**. (The sign-in screen says GDriveMount because ISA Mount
-  uses the same Google project.)
+  **Advanced → Go to GDriveMount**. (GDriveMount is the name of the Google project ISA Mount
+  signs in through.)
 - When the tab says *"You're signed in"*, close it and go back to ISA Mount.
 
 **Step 3: Choose what to show in Finder.**
@@ -181,7 +179,7 @@ flowchart TB
 ### Signing in with Google, without a client ID
 
 Every app that reads Google Drive needs an OAuth **client ID**, its identity with Google.
-ISA Mount ships with one built in: the GDriveMount project, which is published.
+ISA Mount ships with one built in: the author's published Google project (named "GDriveMount", which is why Google's sign-in screen shows that name).
 That's how Cyberduck, rclone and similar tools work too. Google treats a desktop app's client
 secret as not truly secret, so embedding it is the standard approach. It's kept out of this
 repository (see [Building from source](#6-building-from-source)).
@@ -223,18 +221,17 @@ helpers:
 - **When you quit the app**, the engine keeps running and the drive stays mounted.
 - **Sign out** removes the agent and unmounts.
 
-### Coexisting with GDriveMount (v1)
+### Where ISA Mount keeps things
 
-Every name is different, so the two never touch each other:
+| What | Where |
+|---|---|
+| Your drives in Finder | `~/ISA Mount` |
+| Background engine | launchd agent `com.streammount.engine`, status at `127.0.0.1:5574` |
+| Settings and Google login | `~/Library/Application Support/StreamMount/{config,token}.json` (only you can read them) |
+| Cache and log | `~/Library/Caches/StreamMount`, `~/Library/Logs/StreamMount.log` |
 
-| | GDriveMount (v1) | ISA Mount (v2) |
-|---|---|---|
-| Folder | `~/GDrive` | `~/ISA Mount/…` |
-| Background agent | `com.gdrivemount.agent` | `com.streammount.engine` |
-| Status port | 5573 | 5574 |
-| Settings and login | `~/Library/Application Support/GDriveMount/rclone.conf` | `~/Library/Application Support/StreamMount/{config,token}.json` |
-| Cache and log | `…/Caches/GDriveMount`, `GDriveMount.log` | `…/Caches/StreamMount`, `StreamMount.log` |
-| Setup | `install.sh` in Terminal | the app |
+Some internal names still say "StreamMount", the app's earlier name. They were kept so that
+existing sign-ins and settings carried over when the app was renamed.
 
 ---
 
@@ -341,11 +338,11 @@ Requirements: macOS 15+, **Xcode Command Line Tools** (`xcode-select --install`;
 missing.
 
 ```bash
-git clone https://github.com/shashankkongara/streammount-mac.git
+git clone https://github.com/shashankkongara/isa-mount-mac.git
 ```
 
 ```bash
-cd streammount-mac
+cd isa-mount-mac
 ```
 
 ```bash
@@ -355,10 +352,11 @@ STREAMMOUNT_CLIENT_ID="…apps.googleusercontent.com" STREAMMOUNT_CLIENT_SECRET=
 This produces `build/ISAMount.noindex/ISA Mount.app` and `build/ISA Mount.dmg`.
 (The `.noindex` folder keeps Spotlight from listing a second copy of the app next to the one in Applications.)
 
-- **The Google client** is written to `app/Sources/Secrets.swift`, which git ignores. If
-  GDriveMount v1 is installed on the Mac, `build.sh` reads the client from it automatically, so
-  you can leave out the two variables. You need a Google Cloud project with the Drive API
-  enabled and a **Desktop app** OAuth client (see the GDriveMount README for the console steps).
+- **The Google client** is written to `app/Sources/Secrets.swift`, which git ignores. Once that
+  file exists you can leave out the two variables. To get a client: in the
+  [Google Cloud Console](https://console.cloud.google.com) create a project, enable the
+  **Google Drive API**, set up the **Google Auth Platform** (Audience: External; publish it, or
+  add yourself as a test user), then **Clients → Create client → Desktop app**.
 - **Engine tests** run on any OS: `cd engine && go test -tags nofuse ./...`
 
 ## 7. Troubleshooting

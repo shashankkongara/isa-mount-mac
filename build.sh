@@ -7,7 +7,6 @@
 # Google OAuth client baked into the app, from (first match):
 #   1. app/Sources/Secrets.swift  (already generated, gitignored)
 #   2. env STREAMMOUNT_CLIENT_ID / STREAMMOUNT_CLIENT_SECRET
-#   3. the GDriveMount v1 install (~/Library/Application Support/GDriveMount/rclone.conf)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 BUILD="$ROOT/build"
@@ -23,11 +22,6 @@ die() { printf '\n\033[1;31mError: %s\033[0m\n' "$*" >&2; exit 1; }
 SECRETS="$ROOT/app/Sources/Secrets.swift"
 if [ ! -f "$SECRETS" ]; then
   CID="${STREAMMOUNT_CLIENT_ID:-}"; CSEC="${STREAMMOUNT_CLIENT_SECRET:-}"
-  V1="$HOME/Library/Application Support/GDriveMount/rclone.conf"
-  if [ -z "$CID" ] && [ -f "$V1" ]; then
-    CID="$(sed -nE 's/^client_id *= *(.+)$/\1/p' "$V1" | head -1)"
-    CSEC="$(sed -nE 's/^client_secret *= *(.+)$/\1/p' "$V1" | head -1)"
-  fi
   [ -n "$CID" ] && [ -n "$CSEC" ] || die "No Google client. Set STREAMMOUNT_CLIENT_ID and STREAMMOUNT_CLIENT_SECRET."
   say "Writing Secrets.swift (gitignored)"
   cat > "$SECRETS" <<EOF
@@ -41,8 +35,7 @@ fi
 
 # ---- Go toolchain ---------------------------------------------------------
 GO="$(command -v go || true)"
-for cand in "$HOME/Library/Application Support/StreamMount/toolchain/go/bin/go" \
-            "$HOME/Library/Application Support/GDriveMount/toolchain/go/bin/go"; do
+for cand in "$HOME/Library/Application Support/StreamMount/toolchain/go/bin/go"; do
   [ -z "$GO" ] && [ -x "$cand" ] && GO="$cand"
 done
 if [ -z "$GO" ]; then

@@ -1,9 +1,9 @@
 ---
 name: gdrive-stream-mount
-description: Build, install, debug, or improve ISA Mount (formerly StreamMount), the user's macOS app that mounts Google Drive (shared drives, My Drive, shared folders, pasted links) read-only in Finder and streams huge 4K videos (Go engine on FUSE-T + SwiftUI app), and its retired predecessor GDriveMount. Use when the user mentions ISA Mount, StreamMount, GDriveMount, gdstream, ~/ISA Mount, ~/StreamMount, ~/GDrive, streaming Google Drive videos on a Mac, buffering or stuck seeking in IINA/Movist/Infuse, FUSE-T, the Finder sidebar/Locations entry for the drive, the app's Dock/window behaviour, its icon, Google sign-in/client ID, or rebuilding/reinstalling it.
+description: Build, install, debug, or improve ISA Mount (formerly StreamMount), the user's macOS app that mounts Google Drive (shared drives, My Drive, shared folders, pasted links) read-only in Finder and streams huge 4K videos (Go engine on FUSE-T + SwiftUI app). Repo github.com/shashankkongara/isa-mount-mac. Use when the user mentions ISA Mount, isa-mount-mac, StreamMount, ~/ISA Mount, streaming Google Drive videos on a Mac, buffering or stuck seeking in IINA/Movist/Infuse, FUSE-T, the Finder sidebar/Locations entry for the drive, the app's Dock/window behaviour, its icon, Google sign-in/client ID, or rebuilding/reinstalling it.
 ---
 
-# ISA Mount (formerly StreamMount; and GDriveMount v1): Google Drive streaming on macOS
+# ISA Mount (formerly StreamMount): Google Drive streaming on macOS
 
 Everything learned building this with the user. Read it fully before changing
 anything: most "obvious" fixes were tried and failed for the reasons below.
@@ -16,16 +16,17 @@ anything: most "obvious" fixes were tried and failed for the reasons below.
   `build/ISAMount.noindex/`. **Kept internal** so the existing sign-in and config keep
   working: bundle id `com.streammount.app`, `~/Library/Application Support/StreamMount`,
   agent `com.streammount.engine`, port 5574, cache/log names, engine binary
-  `streammount-engine`, Swift type `StreamMountApp`, repo `streammount-mac`. The app
+  `streammount-engine`, Swift type `StreamMountApp`. The app
   `rmdir`s the old `~/StreamMount` only when empty and unmounted. The old
   `/Applications/StreamMount.app` must be trashed by the user (rm is blocked).
 - In the notes below, "StreamMount" means the same app (ISA Mount).
-- **StreamMount** is the only app in use. Repo: `github.com/shashankkongara/streammount-mac`
-  (public). Mac working copy: `~/Documents/Projects/StreamMount` (**not** a git checkout;
-  files were copied over by hand and verified with md5).
-- **GDriveMount v1** (`github.com/shashankkongara/gdrive-mount-mac`, install.sh + scripts,
-  rclone-based sign-in) was **uninstalled by the user on 2026-11-28**. Don't reinstall it.
-  Its engine `gdstream` is the ancestor of StreamMount's engine.
+- **The one repo: `https://github.com/shashankkongara/isa-mount-mac`** (renamed from
+  `streammount-mac` on 2026-11-29; GitHub redirects the old name). Push all work there.
+  Mac working copy: `~/Documents/Projects/StreamMount` (**not** a git checkout; files were
+  copied over by hand and verified with md5).
+- The user **deleted the earlier `gdrive-mount-mac` repo** and asked to forget it. Never
+  reference, clone, push to, or link it. The first script-based version (and its rclone setup)
+  is gone from the Mac too; only the streaming lessons below remain from it.
 - The user added one shared drive, `sai_drive`. Never hard-code that name: everything comes
   from the items the user adds in the app.
 
@@ -61,7 +62,7 @@ Installed on the Mac:
 - They wanted the drive to appear in Finder under **its own name**, not as "fuse-t"/"localhost".
 - Their Google Cloud project ("GDriveMount") is **published** (In production). Branding needed a home page and privacy policy on their website (`shashankkongara.com/gdrivemount/` and `/privacy/`). The built-in client is reused for StreamMount, so the Google consent screen says "GDriveMount".
 
-## Streaming root causes (from v1, still the engine's design)
+## Streaming root causes (learned on the first version, still the engine's design)
 
 1. rclone's shared OAuth client is globally rate-limited: use your own client.
 2. Google's per-connection speed is a lottery (12–33 MB/s, sometimes about 1 MB/s). Use parallel HTTP/1.1 connections (never HTTP/2) and replace slow connections.
@@ -130,7 +131,6 @@ with the user's player and audio route before concluding "it works".
   - `rm -rf /Applications/...` (use `osascript -e 'quit app "ISA Mount"'` + `ditto "build/ISAMount.noindex/ISA Mount.app" "/Applications/ISA Mount.app"`),
   - editing Dock prefs (`defaults write com.apple.dock`) and `killall Dock`,
   - reading `/etc/hosts`,
-  - `gdrivemount uninstall`,
   - big multi-step one-liners (`python3` heredocs editing files on the Mac).
 
   Split commands, use the Read/Edit/Write tools with `_host` for file changes, and when something stays blocked, stop and hand the user the exact command. Never work around a denial.
