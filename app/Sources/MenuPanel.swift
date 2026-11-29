@@ -2,7 +2,6 @@ import SwiftUI
 
 struct MenuPanel: View {
     @EnvironmentObject var state: AppState
-    @Environment(\.openWindow) private var openWindow
 
     private var dot: Color {
         if state.authProblem || state.needsSetup { return .orange }
@@ -12,7 +11,7 @@ struct MenuPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Image(systemName: "play.rectangle.on.rectangle.fill").font(.title2).foregroundStyle(.tint)
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 30, height: 30)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("StreamMount").font(.headline)
                     Text(state.config.account_email ?? "~/StreamMount").font(.caption).foregroundStyle(.secondary)
@@ -89,10 +88,7 @@ struct MenuPanel: View {
         .frame(width: 320)
     }
 
-    private func showWindow() {
-        openWindow(id: "main")
-        NSApp.activate(ignoringOtherApps: true)
-    }
+    private func showWindow() { WindowOpener.show() }
 }
 
 private struct Stat: View {

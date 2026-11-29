@@ -20,7 +20,7 @@ It packs everything that used to be scripts into **one Mac app**:
 - **Read-only:** nothing on your Drive can be changed or deleted.
 - **The same streaming engine** that plays 90 GB remuxes smoothly in GDriveMount.
 - **A menu bar icon** with status, speed and what's playing.
-- **Runs side by side with GDriveMount** without touching it.
+- **Replaces GDriveMount.** It can also run next to it without touching it.
 
 <p align="center"><img src="docs/images/finder.svg" alt="StreamMount in Finder and the menu bar panel" width="900"></p>
 
@@ -107,8 +107,9 @@ your Mac password. The page moves on by itself when it's done.
   VLC or QuickTime). It starts in a few seconds. Jump anywhere and it resumes within a few seconds.
 - **It's automatic:** the drive mounts again at every login, even if the StreamMount app isn't
   open. Turn on **Open StreamMount at login** in Settings if you want the menu bar icon too.
-- **Dock icon:** click it to open the Drives & settings window. Closing the window keeps
-  StreamMount in the menu bar; **Quit** closes the app, but the drive stays mounted.
+- **Dock icon:** click it to bring the Drives & settings window to the front, even if it's
+  hidden behind other windows. Closing the window keeps StreamMount in the menu bar;
+  **Quit** closes the app, but the drive stays mounted.
 
 ### Menu bar icon
 
@@ -220,7 +221,7 @@ helpers:
 - **When you quit the app**, the engine keeps running and the drive stays mounted.
 - **Sign out** removes the agent and unmounts.
 
-### Why it can run next to GDriveMount
+### Coexisting with GDriveMount (v1)
 
 Every name is different, so the two never touch each other:
 
@@ -374,10 +375,11 @@ This produces `build/StreamMount.noindex/StreamMount.app` and `build/StreamMount
 | Path | What |
 |---|---|
 | `app/Sources/` | The SwiftUI app. `StreamMountApp.swift` (scenes), `AppState.swift` (state and actions), `GoogleAuth.swift` (sign-in), `DriveAPI.swift` (listing drives and folders), `Engine.swift` (launchd agent, status, FUSE-T), `MainWindow.swift` / `Browser.swift` / `MenuPanel.swift` (UI) |
-| `app/Info.plist`, `app/tools/makeicon.swift` | App metadata; the icon is drawn at build time |
+| `app/Info.plist`, `app/tools/makeicon.swift` | App metadata; `makeicon.swift` renders `docs/images/icon.svg` (the one source of the app icon) at build time |
 | `engine/` | The streaming engine (Go). `engine.go` (blocks, streams, scheduler), `drive.go` (Google API), `tree.go` (folders), `fs.go` (FUSE), `config.go`, `main.go` |
 | `build.sh` | Builds the app and the DMG |
-| `docs/images/` | The diagrams in this README |
+| `docs/images/` | The app icon (`icon.svg`) and the diagrams in this README |
+| `skill/gdrive-stream-mount/` | A Claude Code skill: everything learned building StreamMount and its predecessor, with test scripts (IINA seek test, player simulator, window check) |
 
 ---
 

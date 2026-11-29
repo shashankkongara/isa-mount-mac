@@ -1,8 +1,8 @@
 import AppKit
 import Foundation
 
-struct EngineStatus: Decodable {
-    struct OpenFile: Decodable, Identifiable {
+struct EngineStatus: Decodable, Equatable {
+    struct OpenFile: Decodable, Identifiable, Equatable {
         let name: String
         let opens: Int
         let cached_mb: Int

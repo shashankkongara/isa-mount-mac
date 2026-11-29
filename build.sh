@@ -70,7 +70,7 @@ xcrun swiftc -O -parse-as-library -swift-version 5 -target "$ARCH-apple-macos15.
 say "Rendering icon"
 ICONSET="$BUILD/AppIcon.iconset"
 rm -rf "$ICONSET"
-xcrun swift "$ROOT/app/tools/makeicon.swift" "$ICONSET"
+xcrun swift "$ROOT/app/tools/makeicon.swift" "$ROOT/docs/images/icon.svg" "$ICONSET"
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 
 say "Signing (ad-hoc)"

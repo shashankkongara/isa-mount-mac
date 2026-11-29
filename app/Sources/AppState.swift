@@ -61,7 +61,6 @@ final class AppState: ObservableObject {
     }
 
     func refresh() {
-        fuseInstalled = FuseT.installed
         Task.detached(priority: .utility) {
             let m = Engine.isMounted()
             let st = await Engine.status()
@@ -71,18 +70,22 @@ final class AppState: ObservableObject {
     }
 
     private func apply(mounted m: Bool, status st: EngineStatus?, auth: Bool) {
-        mounted = m
-        authProblem = signedIn && !config.mounts.isEmpty && auth && !m
+        // Assign only on change: every @Published write redraws the windows.
+        if mounted != m { mounted = m }
+        let problem = signedIn && !config.mounts.isEmpty && auth && !m
+        if authProblem != problem { authProblem = problem }
         let now = Date()
+        var speed = 0.0
         if let st, let last = lastMB {
             let dt = now.timeIntervalSince(lastTime)
-            if dt > 0 { speedMBs = max(0, Double(st.downloaded_mb - last) / dt) }
-        } else {
-            speedMBs = 0
+            if dt > 0 { speed = max(0, Double(st.downloaded_mb - last) / dt) }
         }
+        if abs(speed - speedMBs) > 0.05 { speedMBs = speed }
         lastMB = st?.downloaded_mb
         lastTime = now
-        status = st
+        if status != st { status = st }
+        let fuse = FuseT.installed
+        if fuseInstalled != fuse { fuseInstalled = fuse }
     }
 
     // MARK: - Google account

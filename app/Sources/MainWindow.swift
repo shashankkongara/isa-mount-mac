@@ -50,8 +50,8 @@ struct StepHeader: View {
     let text: String
     var body: some View {
         VStack(spacing: 10) {
-            Image(systemName: "play.rectangle.on.rectangle.fill")
-                .font(.system(size: 54)).foregroundStyle(.tint)
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable().frame(width: 84, height: 84)
             Text(step).font(.caption).foregroundStyle(.secondary).textCase(.uppercase)
             Text(title).font(.largeTitle.weight(.semibold))
             Text(text).multilineTextAlignment(.center).foregroundStyle(.secondary)
@@ -211,7 +211,20 @@ struct ManageView: View {
             }
 
             Section {
-                DisclosureGroup("Advanced", isExpanded: $m.showAdvanced) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) { m.showAdvanced.toggle() }
+                } label: {
+                    HStack {
+                        Text("Advanced")
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .rotationEffect(.degrees(m.showAdvanced ? 90 : 0))
+                            .foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if m.showAdvanced {
                     Text("Use your own Google Cloud OAuth client (Desktop app) instead of the built-in one. You'll need to sign in again.")
                         .font(.caption).foregroundStyle(.secondary)
                     TextField("Client ID", text: $m.customID)
