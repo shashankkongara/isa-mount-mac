@@ -50,6 +50,8 @@ You need **macOS 15 or newer**.
    - After the first time it opens normally.
    - If macOS refuses outright, go to **System Settings → Privacy & Security**, scroll down
      and click **Open Anyway**.
+4. **Optional:** keep it in the Dock. While it's open, right-click its Dock icon →
+   **Options → Keep in Dock**, or drag it from Applications to the Dock.
 
 ## 2. First launch
 
@@ -99,6 +101,8 @@ folder) into Finder's sidebar.
   VLC or QuickTime). It starts in a few seconds. Jump anywhere and it resumes within a few seconds.
 - **It's automatic:** the drive mounts again at every login, even if the StreamMount app isn't
   open. Turn on **Open StreamMount at login** in Settings if you want the menu bar icon too.
+- **Dock icon:** click it to open the Drives & settings window. Closing the window keeps
+  StreamMount in the menu bar; **Quit** closes the app, but the drive stays mounted.
 
 ### Menu bar icon
 
@@ -339,7 +343,8 @@ cd streammount-mac
 STREAMMOUNT_CLIENT_ID="…apps.googleusercontent.com" STREAMMOUNT_CLIENT_SECRET="…" bash build.sh
 ```
 
-This produces `build/StreamMount.app` and `build/StreamMount.dmg`.
+This produces `build/StreamMount.noindex/StreamMount.app` and `build/StreamMount.dmg`.
+(The `.noindex` folder keeps Spotlight from listing a second copy of the app next to the one in Applications.)
 
 - **The Google client** is written to `app/Sources/Secrets.swift`, which git ignores. If
   GDriveMount v1 is installed on the Mac, `build.sh` reads the client from it automatically, so

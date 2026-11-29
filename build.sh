@@ -11,7 +11,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 BUILD="$ROOT/build"
-APP="$BUILD/StreamMount.app"
+APP="$BUILD/StreamMount.noindex/StreamMount.app"   # .noindex: keep Spotlight from listing a second copy
 ARCH="$(uname -m)"; [ "$ARCH" = "arm64" ] && GOARCH=arm64 || GOARCH=amd64
 GO_VERSION=1.24.7
 say() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
@@ -54,7 +54,8 @@ if [ -z "$GO" ]; then
 fi
 
 # ---- Bundle ---------------------------------------------------------------
-rm -rf "$APP"
+rm -rf "$APP" "$BUILD/StreamMount.app"
+mkdir -p "$(dirname "$APP")"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
 cp "$ROOT/app/Info.plist" "$APP/Contents/Info.plist"
 
