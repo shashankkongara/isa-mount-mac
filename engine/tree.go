@@ -62,6 +62,12 @@ func NewTree(d Lister, mounts []Mount, ttl time.Duration) *Tree {
 		t.top = append(t.top, &Node{ID: m.ID, Name: name, IsDir: true, MTime: now})
 	}
 	dedupe(t.top)
+	if len(t.top) == 1 {
+		// One item: show its contents directly at the mount root, so Finder
+		// shows e.g. "sai_drive" and its files, with no extra folder level.
+		t.root = &Node{ID: t.top[0].ID, Name: "/", IsDir: true, MTime: now}
+		return t
+	}
 	kids := append(append([]*Node{}, t.top...), neverIndex)
 	de := &dirEntry{kids: kids, byName: map[string]*Node{}, fetched: now.Add(100 * 365 * 24 * time.Hour)}
 	for _, k := range kids {
@@ -77,6 +83,9 @@ func (t *Tree) fetch(id string) (*dirEntry, error) {
 	kids, err := t.d.List(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if id == t.root.ID {
+		kids = append(kids, neverIndex)
 	}
 	de := &dirEntry{kids: kids, byName: make(map[string]*Node, len(kids)), fetched: time.Now()}
 	for _, k := range kids {
@@ -127,6 +136,15 @@ func (t *Tree) refresh(id string) {
 		return
 	}
 	t.dirs[id] = de
+}
+
+// Label is the name Finder shows for the mount: the item's own name when
+// there is one item, "StreamMount" when several are grouped.
+func (t *Tree) Label() string {
+	if len(t.top) == 1 {
+		return t.top[0].Name
+	}
+	return "StreamMount"
 }
 
 // Lookup resolves a slash-separated path.

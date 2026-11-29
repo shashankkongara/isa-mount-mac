@@ -210,7 +210,9 @@ final class AppState: ObservableObject {
     }
 
     func openInFinder(_ m: MountItem? = nil) {
-        let url = m.map { Paths.mount.appendingPathComponent($0.name.replacingOccurrences(of: "/", with: "／")) } ?? Paths.mount
+        // With one item the mount root *is* that item; with several, each is a folder.
+        let url = (m == nil || config.mounts.count == 1) ? Paths.mount
+            : Paths.mount.appendingPathComponent(m!.name.replacingOccurrences(of: "/", with: "／"))
         NSWorkspace.shared.open(url)
     }
 

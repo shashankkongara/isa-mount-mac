@@ -190,13 +190,14 @@ func (g *gfs) Chown(string, uint32, uint32) int         { return -fuse.EROFS }
 func (g *gfs) Utimens(string, []fuse.Timespec) int      { return -fuse.EROFS }
 
 func mount(e *Engine, t *Tree, mountpoint string, opts []string) bool {
+	label := t.Label()
 	host := fuse.NewFileSystemHost(newGFS(e, t))
 	host.SetCapReaddirPlus(true)
 	onSignal(func() { host.Unmount() })
 	// location= is the name Finder shows under Locations (FUSE-T's default is
 	// "fuse-t", shared with every other FUSE-T mount).
-	args := []string{"-o", "ro", "-o", "volname=StreamMount", "-o", "fsname=streammount",
-		"-o", "location=StreamMount"}
+	args := []string{"-o", "ro", "-o", "volname=" + label, "-o", "fsname=streammount",
+		"-o", "location=" + label}
 	// Use the app icon for the volume when running from inside StreamMount.app.
 	if exe, err := os.Executable(); err == nil {
 		icon := filepath.Join(filepath.Dir(exe), "..", "Resources", "AppIcon.icns")

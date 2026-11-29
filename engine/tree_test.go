@@ -81,3 +81,32 @@ func TestLoadConfig(t *testing.T) {
 		t.Fatal("expected error for missing refresh token")
 	}
 }
+
+func TestTreeSingleMountIsRoot(t *testing.T) {
+	fl := &fakeLister{data: map[string][]*Node{
+		"0Adrive": {{ID: "m1", Name: "Movie.mkv", Size: 100}, {ID: "f1", Name: "Shows", IsDir: true}},
+		"f1":      {{ID: "e1", Name: "E01.mkv", Size: 5}},
+	}}
+	tr := NewTree(fl, []Mount{{Name: "sai_drive", ID: "0Adrive", Kind: "shared_drive"}}, time.Minute)
+	if tr.Label() != "sai_drive" {
+		t.Fatalf("label = %q", tr.Label())
+	}
+	kids, err := tr.Children("/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, k := range kids {
+		names = append(names, k.Name)
+	}
+	if len(names) != 3 || names[0] != "Movie.mkv" || names[1] != "Shows" || names[2] != ".metadata_never_index" {
+		t.Fatalf("root = %v", names)
+	}
+	if n, err := tr.Lookup("/Shows/E01.mkv"); err != nil || n.ID != "e1" {
+		t.Fatalf("nested lookup: %+v %v", n, err)
+	}
+	several := NewTree(fl, []Mount{{Name: "a", ID: "0Adrive"}, {Name: "b", ID: "f1"}}, time.Minute)
+	if several.Label() != "StreamMount" {
+		t.Fatalf("grouped label = %q", several.Label())
+	}
+}
