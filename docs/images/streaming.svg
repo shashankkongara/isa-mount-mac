@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="430" viewBox="0 0 960 430" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+  <rect width="960" height="430" fill="#ffffff"/>
+  <text x="480" y="34" text-anchor="middle" font-size="20" font-weight="700" fill="#111827">What gets downloaded while you watch a 90 GB movie</text>
+  <text x="480" y="58" text-anchor="middle" font-size="13" fill="#6B7280">The file is split into 4 MB blocks. Only some of them are ever downloaded.</text>
+
+  <!-- file bar -->
+  <text x="40" y="104" font-size="13" font-weight="600" fill="#374151">0 GB</text>
+  <text x="920" y="104" text-anchor="end" font-size="13" font-weight="600" fill="#374151">90 GB</text>
+  <rect x="40" y="114" width="880" height="54" rx="8" fill="#F3F4F6" stroke="#D1D5DB"/>
+
+  <!-- header peek -->
+  <rect x="40" y="114" width="10" height="54" rx="3" fill="#F59E0B"/>
+  <!-- thumbnail/index peeks -->
+  <rect x="190" y="114" width="6" height="54" fill="#F59E0B"/>
+  <rect x="330" y="114" width="6" height="54" fill="#F59E0B"/>
+  <rect x="700" y="114" width="6" height="54" fill="#F59E0B"/>
+  <rect x="912" y="114" width="8" height="54" rx="3" fill="#F59E0B"/>
+
+  <!-- watched (cached) -->
+  <rect x="430" y="114" width="70" height="54" fill="#10B981"/>
+  <!-- downloading now -->
+  <rect x="500" y="114" width="26" height="54" fill="#3B82F6"/>
+  <!-- read-ahead queue -->
+  <rect x="526" y="114" width="120" height="54" fill="#BFDBFE"/>
+  <rect x="526" y="114" width="120" height="54" fill="url(#hatch)"/>
+  <defs>
+    <pattern id="hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <line x1="0" y1="0" x2="0" y2="8" stroke="#93C5FD" stroke-width="3"/>
+    </pattern>
+  </defs>
+
+  <!-- playhead -->
+  <line x1="500" y1="96" x2="500" y2="186" stroke="#111827" stroke-width="3"/>
+  <path d="M492 92 L508 92 L500 104 Z" fill="#111827"/>
+  <text x="500" y="86" text-anchor="middle" font-size="13" font-weight="700" fill="#111827">you are here (1:20:00)</text>
+
+  <!-- callouts -->
+  <line x1="465" y1="170" x2="465" y2="214" stroke="#10B981" stroke-width="2"/>
+  <line x1="513" y1="170" x2="513" y2="246" stroke="#3B82F6" stroke-width="2"/>
+  <line x1="586" y1="170" x2="586" y2="278" stroke="#60A5FA" stroke-width="2"/>
+  <line x1="193" y1="170" x2="193" y2="214" stroke="#F59E0B" stroke-width="2"/>
+
+  <text x="465" y="232" text-anchor="middle" font-size="13" font-weight="600" fill="#047857">already watched: cached on disk</text>
+  <text x="513" y="264" text-anchor="middle" font-size="13" font-weight="600" fill="#1D4ED8">needed right now: URGENT, jumps the queue</text>
+  <text x="586" y="296" text-anchor="middle" font-size="13" font-weight="600" fill="#2563EB">read-ahead: up to 1 GB ahead, 8 downloads in parallel</text>
+  <text x="193" y="232" text-anchor="middle" font-size="13" font-weight="600" fill="#B45309">peeks (header, index, thumbnails)</text>
+  <text x="193" y="250" text-anchor="middle" font-size="12" fill="#B45309">→ just the one 4 MB block each</text>
+
+  <!-- legend -->
+  <g transform="translate(110,336)">
+    <rect width="18" height="18" rx="3" fill="#10B981"/><text x="26" y="14" font-size="13" fill="#374151">cached</text>
+    <rect x="110" width="18" height="18" rx="3" fill="#3B82F6"/><text x="136" y="14" font-size="13" fill="#374151">downloading</text>
+    <rect x="260" width="18" height="18" rx="3" fill="#BFDBFE"/><text x="286" y="14" font-size="13" fill="#374151">queued read-ahead</text>
+    <rect x="440" width="18" height="18" rx="3" fill="#F59E0B"/><text x="466" y="14" font-size="13" fill="#374151">peek</text>
+    <rect x="540" width="18" height="18" rx="3" fill="#F3F4F6" stroke="#D1D5DB"/><text x="566" y="14" font-size="13" fill="#374151">never downloaded</text>
+  </g>
+  <text x="480" y="396" text-anchor="middle" font-size="13" fill="#4B5563">Disk used here ≈ the green + blue parts, not 90 GB. Everything is deleted when the Mac restarts.</text>
+</svg>
