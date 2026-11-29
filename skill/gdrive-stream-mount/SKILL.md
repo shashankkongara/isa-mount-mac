@@ -77,6 +77,8 @@ Installed on the Mac:
 **Dock and windows:**
 - The app was `LSUIElement` (menu-bar only); the user wanted it in the Dock, so that flag was removed.
 - SwiftUI doesn't reopen a suppressed `Window` scene on a Dock click, and `openWindow` + `activate` alone left the window **behind** other apps. The fix (`WindowOpener.show`): find the window (`identifier` prefix "main"), deminiaturize, `NSApp.activate(ignoringOtherApps:)`, `makeKeyAndOrderFront`, `orderFrontRegardless`. If there's no window, call `openWindow` (captured from the always-rendered MenuBarExtra label) and front it after 50 ms and 250 ms. `applicationShouldHandleReopen` always calls it and returns false.
+- **Test cold launches too, not only re-opens.** A launch after Quit gets no reopen event, and `.defaultLaunchBehavior(.suppressed)` keeps the window hidden. `applicationDidFinishLaunching` now calls `WindowOpener.show()` unless the launch Apple event says `keyAELaunchedAsLogInItem` (login stays quiet in the menu bar). `show()` retries for up to 2 s until the MenuBarExtra label has provided `openWindow`.
+- **Icon changes don't show in the Dock** until the icon cache refreshes, even when the installed `AppIcon.icns` is new (check its md5). Bump `CFBundleVersion`, `touch` the bundle, run `lsregister -f /Applications/StreamMount.app`, then restart the Dock. `killall Dock` is blocked by the Mac's classifier, so ask the user to run it.
 - Verify without screen access: `scripts/window_check.swift` (window count) + `lsappinfo info -only name $(lsappinfo front)` (frontmost app). `screencapture` and System Events are denied.
 
 **UI reliability:**
@@ -89,7 +91,7 @@ Installed on the Mac:
 - Attaching any repo (`add_repo`) makes the Mac refuse calls until the user re-approves (`confirm_repository_trust`), then `list_computer_folders` again.
 - The Mac's auto-mode classifier **blocks** some commands even when the user asked:
   - `rm -rf /Applications/...` (use `osascript -e 'quit app "StreamMount"'` + `ditto build/... /Applications/StreamMount.app`),
-  - editing Dock prefs (`defaults write com.apple.dock`),
+  - editing Dock prefs (`defaults write com.apple.dock`) and `killall Dock`,
   - reading `/etc/hosts`,
   - `gdrivemount uninstall`,
   - big multi-step one-liners (`python3` heredocs editing files on the Mac).

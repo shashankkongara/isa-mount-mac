@@ -39,10 +39,16 @@ struct MenuIcon: View {
 enum WindowOpener {
     static var open: (() -> Void)?
 
-    static func show() {
+    static func show(attempt: Int = 0) {
         NSApp.unhide(nil)
         if let w = mainWindow() {
             bringToFront(w)
+        } else if open == nil {
+            // Right after launch SwiftUI may not have built the menu bar label
+            // (which provides `open`) yet; try again shortly.
+            if attempt < 20 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { show(attempt: attempt + 1) }
+            }
         } else {
             open?()
             // SwiftUI creates the window asynchronously; front it once it exists.
@@ -67,6 +73,18 @@ enum WindowOpener {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Opening the app yourself (Dock, Finder, Spotlight) shows the window in
+    /// front; starting automatically at login stays quietly in the menu bar.
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        let atLogin = event?.eventID == AEEventID(kAEOpenApplication)
+            && event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue
+                == OSType(keyAELaunchedAsLogInItem)
+        if !atLogin {
+            DispatchQueue.main.async { MainActor.assumeIsolated { WindowOpener.show() } }
+        }
+    }
+
     /// Clicking the Dock icon (or opening the app again) always shows the main
     /// window in front, even if it was already open behind other windows.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
