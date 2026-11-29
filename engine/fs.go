@@ -194,10 +194,11 @@ func mount(e *Engine, t *Tree, mountpoint string, opts []string) bool {
 	host := fuse.NewFileSystemHost(newGFS(e, t))
 	host.SetCapReaddirPlus(true)
 	onSignal(func() { host.Unmount() })
-	// location= is the name Finder shows under Locations (FUSE-T's default is
-	// "fuse-t", shared with every other FUSE-T mount).
+	// nobrowse keeps Finder from listing the mount under Locations as a network
+	// server ("fuse-t"/"localhost"). Dragged into the sidebar Favorites it
+	// shows under the volume name (e.g. "sai_drive").
 	args := []string{"-o", "ro", "-o", "volname=" + label, "-o", "fsname=streammount",
-		"-o", "location=" + label}
+		"-o", "nobrowse"}
 	// Use the app icon for the volume when running from inside StreamMount.app.
 	if exe, err := os.Executable(); err == nil {
 		icon := filepath.Join(filepath.Dir(exe), "..", "Resources", "AppIcon.icns")

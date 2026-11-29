@@ -92,8 +92,14 @@ your Mac password. The page moves on by itself when it's done.
 - **Or paste a Google Drive folder link** (`https://drive.google.com/drive/folders/…`) into the
   box and click **Add**. StreamMount looks up its real name.
 
-Each item becomes a folder at **`~/StreamMount/<name>`**. Tip: drag `StreamMount` (in your home
-folder) into Finder's sidebar.
+**Where it shows up in Finder:**
+- **One item added:** your home folder shows it under the item's own name (for example a shared
+  drive called *Movies* appears as **Movies**), with its files directly inside.
+- **Several items:** they're grouped in one **StreamMount** folder, one subfolder per item.
+- **Keep it in the sidebar:** click **Open in Finder** in the app, then drag the folder from your
+  home folder into Finder's sidebar (Favorites). macOS doesn't let apps add sidebar items
+  themselves, so this one-time drag is up to you.
+- StreamMount doesn't add a "fuse-t"/"localhost" server entry under Locations.
 
 ## 3. Everyday use
 

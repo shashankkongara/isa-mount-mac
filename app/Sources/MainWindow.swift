@@ -177,6 +177,10 @@ struct ManageView: View {
                     if state.mounted { Button("Open in Finder") { state.openInFinder() }.controlSize(.small) }
                 }
                 .font(.callout)
+                if state.mounted {
+                    Text("Tip: click Open in Finder, then drag the \(state.config.mounts.count == 1 ? state.config.mounts[0].name : "StreamMount") folder from your home folder into Finder's sidebar to keep it one click away.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
 
             Section("Settings") {
