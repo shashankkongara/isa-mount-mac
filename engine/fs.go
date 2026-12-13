@@ -9,30 +9,67 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/winfsp/cgofuse/fuse"
 )
 
-// gfs exposes the Drive tree as a read-only filesystem.
+// gfs exposes the Drive tree as a filesystem. File contents are read-only;
+// in accounts with full access, folders can be created and files and folders
+// renamed, moved and trashed.
 type gfs struct {
 	fuse.FileSystemBase
-	e    *Engine
-	tree *Tree
+	e        *Engine
+	tree     *Tree
+	writable bool // at least one account may change files
 
 	mu      sync.Mutex
 	handles map[uint64]*File
 	nextFh  uint64
 	uid     uint32
 	gid     uint32
+
+	// macOS keeps Finder metadata in ._ and .DS_Store files. They live in
+	// memory only and are never uploaded.
+	junkFiles map[string]*junkFile
+	junkFh    map[uint64]string
+	junkBytes int
 }
 
-func newGFS(e *Engine, t *Tree) *gfs {
-	return &gfs{e: e, tree: t, handles: map[uint64]*File{},
-		uid: uint32(os.Getuid()), gid: uint32(os.Getgid())}
+type junkFile struct {
+	data  []byte
+	mtime time.Time
+}
+
+const maxJunkBytes = 32 << 20
+
+func newGFS(e *Engine, t *Tree, writable bool) *gfs {
+	return &gfs{e: e, tree: t, writable: writable, handles: map[uint64]*File{},
+		uid: uint32(os.Getuid()), gid: uint32(os.Getgid()),
+		junkFiles: map[string]*junkFile{}, junkFh: map[uint64]string{}}
 }
 
 func errno(err error) int {
-	if errors.Is(err, errNotFound) {
+	var he *httpError
+	switch {
+	case errors.Is(err, errNotFound):
+		return -fuse.ENOENT
+	case errors.Is(err, errExists):
+		return -fuse.EEXIST
+	case errors.Is(err, errNotEmpty):
+		return -fuse.ENOTEMPTY
+	case errors.Is(err, errNotDir):
+		return -fuse.ENOTDIR
+	case errors.Is(err, errIsDir):
+		return -fuse.EISDIR
+	case errors.Is(err, errCrossAcct):
+		return -fuse.EXDEV
+	case errors.Is(err, errReadOnly), errors.Is(err, errPerm):
+		return -fuse.EACCES
+	case errors.As(err, &he) && (he.code == 403 || he.code == 401):
+		log.Printf("fs: Google refused: %v", err)
+		return -fuse.EACCES
+	case errors.As(err, &he) && he.code == 404:
 		return -fuse.ENOENT
 	}
 	log.Printf("fs error: %v", err)
@@ -50,6 +87,9 @@ func junk(path string) bool {
 func (g *gfs) fill(n *Node, st *fuse.Stat_t) {
 	if n.IsDir {
 		st.Mode = fuse.S_IFDIR | 0o555
+		if g.tree.Writable(n) {
+			st.Mode = fuse.S_IFDIR | 0o755
+		}
 		st.Nlink = 2
 	} else {
 		st.Mode = fuse.S_IFREG | 0o444
@@ -59,13 +99,29 @@ func (g *gfs) fill(n *Node, st *fuse.Stat_t) {
 	}
 	t := fuse.NewTimespec(n.MTime)
 	st.Mtim, st.Ctim, st.Atim, st.Birthtim = t, t, t, t
+	if n.IsDir {
+		c := fuse.NewTimespec(g.tree.DirTime(n))
+		st.Mtim, st.Ctim = c, c
+	}
 	st.Uid, st.Gid = g.uid, g.gid
 	st.Blksize = 1 << 20
 }
 
 func (g *gfs) Getattr(path string, st *fuse.Stat_t, fh uint64) int {
 	if junk(path) {
-		return -fuse.ENOENT
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		j := g.junkFiles[path]
+		if j == nil {
+			return -fuse.ENOENT
+		}
+		st.Mode = fuse.S_IFREG | 0o644
+		st.Nlink = 1
+		st.Size = int64(len(j.data))
+		t := fuse.NewTimespec(j.mtime)
+		st.Mtim, st.Ctim, st.Atim, st.Birthtim = t, t, t, t
+		st.Uid, st.Gid = g.uid, g.gid
+		return 0
 	}
 	n, err := g.tree.Lookup(path)
 	if err != nil {
@@ -106,8 +162,16 @@ func (g *gfs) Readdir(path string, fill func(name string, stat *fuse.Stat_t, ofs
 }
 
 func (g *gfs) Open(path string, flags int) (int, uint64) {
+	if junk(path) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.junkFiles[path] == nil {
+			return -fuse.ENOENT, ^uint64(0)
+		}
+		return 0, g.junkHandle(path)
+	}
 	if flags&fuse.O_ACCMODE != fuse.O_RDONLY {
-		return -fuse.EROFS, ^uint64(0)
+		return -fuse.EACCES, ^uint64(0) // file contents can't be changed
 	}
 	n, err := g.tree.Lookup(path)
 	if err != nil {
@@ -127,6 +191,17 @@ func (g *gfs) Open(path string, flags int) (int, uint64) {
 
 func (g *gfs) Read(path string, buff []byte, ofst int64, fh uint64) int {
 	g.mu.Lock()
+	if jp, ok := g.junkFh[fh]; ok || junk(path) {
+		defer g.mu.Unlock()
+		if !ok {
+			jp = path
+		}
+		j := g.junkFiles[jp]
+		if j == nil || ofst >= int64(len(j.data)) {
+			return 0
+		}
+		return copy(buff, j.data[ofst:])
+	}
 	f := g.handles[fh]
 	g.mu.Unlock()
 	if f == nil {
@@ -149,6 +224,7 @@ func (g *gfs) Read(path string, buff []byte, ofst int64, fh uint64) int {
 
 func (g *gfs) Release(path string, fh uint64) int {
 	g.mu.Lock()
+	delete(g.junkFh, fh)
 	f := g.handles[fh]
 	delete(g.handles, fh)
 	g.mu.Unlock()
@@ -159,15 +235,26 @@ func (g *gfs) Release(path string, fh uint64) int {
 }
 
 func (g *gfs) Access(path string, mask uint32) int {
-	if mask&2 != 0 { // W_OK
-		return -fuse.EROFS
+	if mask&2 == 0 || junk(path) { // not W_OK
+		return 0
 	}
-	return 0
+	n, err := g.tree.Lookup(path)
+	if err != nil {
+		return errno(err)
+	}
+	if n.IsDir && g.tree.Writable(n) {
+		return 0
+	}
+	return -fuse.EACCES
 }
 
 func (g *gfs) Statfs(path string, st *fuse.Statfs_t) int {
 	st.Bsize, st.Frsize = 1<<20, 1<<20
 	st.Blocks, st.Bfree, st.Bavail = 1<<24, 0, 0
+	if g.writable {
+		// Free space must not read as zero, or Finder refuses to make folders.
+		st.Bfree, st.Bavail = 1<<23, 1<<23
+	}
 	st.Files, st.Ffree, st.Favail = 1<<20, 0, 0
 	st.Namemax = 255
 	return 0
@@ -176,29 +263,177 @@ func (g *gfs) Statfs(path string, st *fuse.Statfs_t) int {
 func (g *gfs) Getxattr(path string, name string) (int, []byte)        { return -fuse.ENOATTR, nil }
 func (g *gfs) Listxattr(path string, fill func(name string) bool) int { return 0 }
 
-// Write operations: read-only filesystem.
-func (g *gfs) Mkdir(string, uint32) int                 { return -fuse.EROFS }
-func (g *gfs) Unlink(string) int                        { return -fuse.EROFS }
-func (g *gfs) Rmdir(string) int                         { return -fuse.EROFS }
-func (g *gfs) Rename(string, string) int                { return -fuse.EROFS }
-func (g *gfs) Create(string, int, uint32) (int, uint64) { return -fuse.EROFS, ^uint64(0) }
-func (g *gfs) Write(string, []byte, int64, uint64) int  { return -fuse.EROFS }
-func (g *gfs) Truncate(string, int64, uint64) int       { return -fuse.EROFS }
-func (g *gfs) Setxattr(string, string, []byte, int) int { return -fuse.EROFS }
-func (g *gfs) Chmod(string, uint32) int                 { return -fuse.EROFS }
-func (g *gfs) Chown(string, uint32, uint32) int         { return -fuse.EROFS }
-func (g *gfs) Utimens(string, []fuse.Timespec) int      { return -fuse.EROFS }
+// ---- changes ----------------------------------------------------------------
 
-func mount(e *Engine, t *Tree, mountpoint string, opts []string) bool {
+func (g *gfs) Mkdir(path string, mode uint32) int {
+	if junk(path) {
+		return -fuse.EACCES // .Trashes etc.: Finder then offers "Delete Immediately"
+	}
+	if err := g.tree.Mkdir(path); err != nil {
+		return errno(err)
+	}
+	return 0
+}
+
+func (g *gfs) Rename(from, to string) int {
+	if junk(from) || junk(to) {
+		if !junk(from) || !junk(to) {
+			return -fuse.EACCES
+		}
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		j := g.junkFiles[from]
+		if j == nil {
+			return -fuse.ENOENT
+		}
+		if old := g.junkFiles[to]; old != nil {
+			g.junkBytes -= len(old.data)
+		}
+		delete(g.junkFiles, from)
+		g.junkFiles[to] = j
+		return 0
+	}
+	if err := g.tree.Rename(from, to); err != nil {
+		return errno(err)
+	}
+	return 0
+}
+
+// Unlink and Rmdir move items to Drive's trash, where they can be restored for 30 days.
+func (g *gfs) Unlink(path string) int {
+	if junk(path) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		j := g.junkFiles[path]
+		if j == nil {
+			return -fuse.ENOENT
+		}
+		g.junkBytes -= len(j.data)
+		delete(g.junkFiles, path)
+		return 0
+	}
+	if err := g.tree.Remove(path, false); err != nil {
+		return errno(err)
+	}
+	return 0
+}
+
+func (g *gfs) Rmdir(path string) int {
+	if junk(path) {
+		return -fuse.ENOENT
+	}
+	if err := g.tree.Remove(path, true); err != nil {
+		return errno(err)
+	}
+	return 0
+}
+
+// Create: only Finder's metadata files. Copying files in (uploads) isn't supported.
+func (g *gfs) Create(path string, flags int, mode uint32) (int, uint64) {
+	if !junk(path) || !g.writable {
+		return -fuse.EACCES, ^uint64(0)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if j := g.junkFiles[path]; j != nil {
+		g.junkBytes -= len(j.data)
+	}
+	g.junkFiles[path] = &junkFile{mtime: time.Now()}
+	return 0, g.junkHandle(path)
+}
+
+func (g *gfs) junkHandle(path string) uint64 { // g.mu held
+	g.nextFh++
+	g.junkFh[g.nextFh] = path
+	return g.nextFh
+}
+
+func (g *gfs) Write(path string, buff []byte, ofst int64, fh uint64) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	jp, ok := g.junkFh[fh]
+	if !ok {
+		if !junk(path) {
+			return -fuse.EACCES
+		}
+		jp = path
+	}
+	j := g.junkFiles[jp]
+	if j == nil {
+		return -fuse.ENOENT
+	}
+	end := int(ofst) + len(buff)
+	if end > len(j.data) {
+		if g.junkBytes+end-len(j.data) > maxJunkBytes {
+			return -fuse.ENOSPC
+		}
+		g.junkBytes += end - len(j.data)
+		j.data = append(j.data, make([]byte, end-len(j.data))...)
+	}
+	copy(j.data[ofst:], buff)
+	j.mtime = time.Now()
+	return len(buff)
+}
+
+func (g *gfs) Truncate(path string, size int64, fh uint64) int {
+	if !junk(path) {
+		return -fuse.EACCES
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	j := g.junkFiles[path]
+	if j == nil {
+		return -fuse.ENOENT
+	}
+	if int(size) < len(j.data) {
+		g.junkBytes -= len(j.data) - int(size)
+		j.data = j.data[:size]
+	} else if int(size) > len(j.data) {
+		if g.junkBytes+int(size)-len(j.data) > maxJunkBytes {
+			return -fuse.ENOSPC
+		}
+		g.junkBytes += int(size) - len(j.data)
+		j.data = append(j.data, make([]byte, int(size)-len(j.data))...)
+	}
+	return 0
+}
+
+// Attribute changes are accepted and ignored where items can be changed
+// (Finder sets times and Finder info right after making a folder).
+func (g *gfs) okIfWritable(path string) int {
+	if junk(path) {
+		return 0
+	}
+	n, err := g.tree.Lookup(path)
+	if err != nil {
+		return errno(err)
+	}
+	if g.tree.Writable(n) {
+		return 0
+	}
+	return -fuse.EACCES
+}
+
+func (g *gfs) Setxattr(path string, name string, value []byte, flags int) int {
+	return g.okIfWritable(path)
+}
+func (g *gfs) Removexattr(path string, name string) int  { return g.okIfWritable(path) }
+func (g *gfs) Chmod(path string, mode uint32) int        { return g.okIfWritable(path) }
+func (g *gfs) Chown(path string, uid, gid uint32) int    { return g.okIfWritable(path) }
+func (g *gfs) Utimens(path string, t []fuse.Timespec) int { return g.okIfWritable(path) }
+
+func mount(e *Engine, t *Tree, writable bool, mountpoint string, opts []string) bool {
 	label := t.Label()
-	host := fuse.NewFileSystemHost(newGFS(e, t))
+	host := fuse.NewFileSystemHost(newGFS(e, t, writable))
 	host.SetCapReaddirPlus(true)
 	onSignal(func() { host.Unmount() })
 	// nobrowse keeps Finder from listing the mount under Locations as a network
 	// server ("fuse-t"/"localhost"). Dragged into the sidebar Favorites it
 	// shows under the volume name (e.g. "sai_drive").
-	args := []string{"-o", "ro", "-o", "volname=" + label, "-o", "fsname=streammount",
-		"-o", "nobrowse"}
+	args := []string{"-o", "volname=" + label, "-o", "fsname=isamount", "-o", "nobrowse"}
+	if !writable {
+		args = append(args, "-o", "ro")
+	}
 	// Use the app icon for the volume when running from inside ISA Mount.app.
 	if exe, err := os.Executable(); err == nil {
 		icon := filepath.Join(filepath.Dir(exe), "..", "Resources", "AppIcon.icns")

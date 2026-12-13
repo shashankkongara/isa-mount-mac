@@ -1,32 +1,28 @@
 ---
-name: gdrive-stream-mount
-description: Build, install, debug, or improve ISA Mount (formerly StreamMount), the user's macOS app that mounts Google Drive (shared drives, My Drive, shared folders, pasted links) read-only in Finder and streams huge 4K videos (Go engine on FUSE-T + SwiftUI app). Repo github.com/shashankkongara/isa-mount-mac. Use when the user mentions ISA Mount, isa-mount-mac, StreamMount, ~/ISA Mount, streaming Google Drive videos on a Mac, buffering or stuck seeking in IINA/Movist/Infuse, FUSE-T, the Finder sidebar/Locations entry for the drive, the app's Dock/window behaviour, its icon, Google sign-in/client ID, or rebuilding/reinstalling it.
+name: isa-mount
+description: Build, install, debug, or improve ISA Mount, the user's macOS app that mounts Google Drive (shared drives, My Drive, shared folders, pasted links) in Finder, with a built-in file browser, and streams huge 4K videos (Go engine on FUSE-T + SwiftUI app). Repo github.com/shashankkongara/isa-mount-mac. Use when the user mentions ISA Mount, isa-mount-mac, ~/ISA Mount, streaming Google Drive videos on a Mac, buffering or stuck seeking in IINA/Movist/Infuse, FUSE-T, the Finder sidebar/Locations entry for the drive, the app's Dock/window behaviour, its icon, Google sign-in/client ID, or rebuilding/reinstalling it.
 ---
 
-# ISA Mount (formerly StreamMount): Google Drive streaming on macOS
+# ISA Mount: Google Drive streaming on macOS
 
 Everything learned building this with the user. Read it fully before changing
 anything: most "obvious" fixes were tried and failed for the reasons below.
 
-## Current state (2026-11-29)
+## Current state (2026-12-13)
 
-- **Renamed StreamMount → ISA Mount (2.1.0).** User-visible: app `/Applications/ISA Mount.app`
-  (executable `ISA Mount`; window, menu and text), mount folder `~/ISA Mount` (the app passes
-  `-mount` in the agent plist), group label "ISA Mount", `ISA Mount.dmg`, build at
-  `build/ISAMount.noindex/`. **Kept internal** so the existing sign-in and config keep
-  working: bundle id `com.streammount.app`, `~/Library/Application Support/StreamMount`,
-  agent `com.streammount.engine`, port 5574, cache/log names, engine binary
-  `streammount-engine`, Swift type `StreamMountApp`. The app
-  `rmdir`s the old `~/StreamMount` only when empty and unmounted. The old
-  `/Applications/StreamMount.app` must be trashed by the user (rm is blocked).
-- In the notes below, "StreamMount" means the same app (ISA Mount).
-- **The one repo: `https://github.com/shashankkongara/isa-mount-mac`** (renamed from
-  `streammount-mac` on 2026-11-29; GitHub redirects the old name). Push all work there.
-  Mac working copy: `~/Documents/Projects/StreamMount` (**not** a git checkout; files were
-  copied over by hand and verified with md5).
-- The user **deleted the earlier `gdrive-mount-mac` repo** and asked to forget it. Never
-  reference, clone, push to, or link it. The first script-based version (and its rclone setup)
-  is gone from the Mac too; only the streaming lessons below remain from it.
+- **Names (all ISA Mount since 2.3.0):** app `/Applications/ISA Mount.app` (bundle id
+  `com.isamount.app`, executable `ISA Mount`), engine binary `Contents/Helpers/ISA Mount Engine`,
+  launchd agent `com.isamount.engine`, settings `~/Library/Application Support/ISA Mount/`,
+  log `~/Library/Logs/ISA Mount.log`, cache `~/Library/Caches/ISA Mount/blocks`, mount folder
+  `~/ISA Mount`, Go module `isamount`, Swift type `ISAMountApp`, build env
+  `ISAMOUNT_CLIENT_ID` / `ISAMOUNT_CLIENT_SECRET`, port 5574.
+  `app/Sources/LegacyNames.swift` moves an older install's settings, sign-ins, agent and
+  preferences over on first launch; it is the only file allowed to contain the older names.
+  Don't add older names anywhere else.
+- **The one repo: `https://github.com/shashankkongara/isa-mount-mac`.** Push all work there.
+  Mac working copy: `~/Documents/Projects/isa-mount-mac`.
+- Ignore any other, earlier repo or script-based version: the user deleted them and asked to
+  forget them. Only the streaming lessons below remain from them.
 - The user added one shared drive, `sai_drive`. Never hard-code that name: everything comes
   from the items the user adds in the app.
 
@@ -34,23 +30,47 @@ anything: most "obvious" fixes were tried and failed for the reasons below.
 
 | Path | Role |
 |---|---|
-| `app/Sources/StreamMountApp.swift` | Scenes (MenuBarExtra + `Window id "main"`), `AppDelegate` (Dock reopen), `WindowOpener` (bring window to front) |
+| `app/Sources/ISAMountApp.swift` | Scenes (MenuBarExtra + `Window id "main"`), `AppDelegate` (Dock reopen), `WindowOpener` (bring window to front) |
 | `app/Sources/AppState.swift` | ObservableObject: config, sign-in, mounts, 2 s status polling (assign-on-change only) |
 | `app/Sources/GoogleAuth.swift` | Loopback OAuth + PKCE (NWListener on 127.0.0.1:random, system browser) |
-| `app/Sources/DriveAPI.swift` | drives.list, sharedWithMe folders, child folders, resolve pasted link |
-| `app/Sources/Engine.swift` | launchd agent plist + launchctl, statfs mount check, status fetch, FUSE-T installer download, IINA tuning |
-| `app/Sources/MainWindow.swift`, `Browser.swift`, `MenuPanel.swift` | UI (setup steps, drives & settings, Drive browser, menu bar panel) |
+| `app/Sources/DriveAPI.swift` | drives.list, sharedWithMe folders, child folders, search, resolve pasted link |
+| `app/Sources/DriveFiles.swift` | `DriveFile` model + Drive calls for the browser (list, search, recent, starred, trash, rename, move, star, duplicate, resumable upload, thumbnails) |
+| `app/Sources/BrowserStore.swift`, `FileBrowser.swift` | The built-in file browser (NavigationSplitView, sortable `Table`, grid, inspector, prompts, ⌘ commands, undo, unzip jobs/banner) |
+| `app/Sources/Engine.swift` | launchd agent plist + launchctl, statfs mount check, status fetch, `/refresh`, `/unzip` + `/jobs` client, FUSE-T installer download, IINA tuning |
+| `app/Sources/MainWindow.swift`, `Browser.swift`, `MenuPanel.swift` | Setup steps, Accounts & Settings (`ManageView`), per-account add-items picker, menu bar panel |
+| `app/Sources/LegacyNames.swift` | One-time move from the older internal names (only file allowed to contain them) |
 | `app/Sources/Secrets.swift` | **gitignored**, generated by build.sh: built-in OAuth client ID/secret |
 | `app/tools/makeicon.swift` | Renders `docs/images/icon.svg` → iconset (NSImage reads SVG on macOS 14+) |
-| `engine/` | Go engine: `engine.go` (blocks/streams/scheduler), `drive.go`, `tree.go`, `fs.go`, `config.go`, `main.go`; tests `engine_test.go`, `tree_test.go` (`-tags nofuse`) |
+| `engine/` | Go engine: `engine.go` (blocks/streams/scheduler), `drive.go` (incl. Mkdir/Move/Trash/Upload), `tree.go` (per-account nodes, writes, Refresh/epoch), `fs.go`, `unzip.go`, `accounts.go`, `config.go`, `main.go`; tests `engine_test.go`, `tree_test.go`, `write_test.go`, `unzip_test.go` (`-tags nofuse`) |
 | `build.sh` | Go engine + swiftc app + icon + ad-hoc codesign + DMG → `build/ISAMount.noindex/ISA Mount.app`, `build/ISA Mount.dmg` |
 | `docs/images/*.svg` | README diagrams and the icon source |
 
 Installed on the Mac:
-- `/Applications/ISA Mount.app` (engine at `Contents/Helpers/streammount-engine`).
-- `~/Library/Application Support/StreamMount/{config.json,token.json}` (mode 600; token = refresh token, **never print**).
-- `~/Library/LaunchAgents/com.streammount.engine.plist` (KeepAlive). Logs: `~/Library/Logs/StreamMount.log`. Cache: `~/Library/Caches/StreamMount/blocks` (wiped at every engine start).
-- Mount point `~/ISA Mount` (was `~/StreamMount`); status JSON at `curl -s 127.0.0.1:5574/status`.
+- `/Applications/ISA Mount.app` (engine at `Contents/Helpers/ISA Mount Engine`).
+- `~/Library/Application Support/ISA Mount/{config.json,token-<account>.json}` (mode 600; tokens = refresh tokens, **never print**).
+- `~/Library/LaunchAgents/com.isamount.engine.plist` (KeepAlive, AssociatedBundleIdentifiers = the app). Logs: `~/Library/Logs/ISA Mount.log`. Cache: `~/Library/Caches/ISA Mount/blocks` (wiped at every engine start).
+- Mount point `~/ISA Mount`; status JSON at `curl -s 127.0.0.1:5574/status`.
+
+## Features added in 2.2–2.3 (2026-12)
+
+- **Writes:** rename/move/mkdir/trash through Finder (tree.go + drive.go, supportsAllDrives).
+  Top-level picked items and folder shortcuts refuse rename/move (EACCES); cross-account move
+  EXDEV; rmdir of non-empty fails; NFS `.nfsXXXX` silly-renames become trash; `._*`/.DS_Store
+  live only in memory. Mount is rw only if some account `can_write`. No uploads via Finder.
+- **Accounts:** config `accounts:[{id,email,token_file,can_write}]`, `mounts[].account`; one
+  sign-in requests `drive` + `drive.readonly` and `can_write` comes from the granted scope.
+- **Refresh:** `GET /refresh` drops listings and bumps a tree epoch so folder mtimes change;
+  macOS re-reads on the next listing (measured 0 s). The app also calls `noteFileSystemChanged`.
+- **File browser** (main window once set up) works through the Drive API directly, then calls
+  `/refresh`. SwiftUI `Table` cells and context menus do NOT inherit `@EnvironmentObject`
+  (crash `EnvironmentObject.error()`): pass the store as `@ObservedObject`.
+- **Unzip:** `POST /unzip?account&id&parent` (header `X-ISA-Mount: 1`, no Origin), `GET /jobs`,
+  `POST /jobs/cancel?id`. Reads the zip with 8 MB range chunks (3 ahead), streams each entry into
+  a resumable upload (16 MB chunks, resume from Google's Range), 3 files at once. Jobs die on
+  engine restart, so **check `/jobs` as well as `open_files` before restarting**. Drive can't
+  unzip server-side; Colab/cloud VMs are faster only because of their bandwidth.
+- **Classifier:** the Mac's auto mode blocks Claude's test writes to the user's real Drive;
+  test writes with fakes (`write_test.go`, `unzip_test.go` fake Google server) and let the user try.
 
 ## User preferences (feedback received)
 
@@ -60,7 +80,7 @@ Installed on the Mac:
 - Don't reverse-engineer other apps' binaries (declined on licence grounds).
 - Keep GitHub, the README (with diagrams) and this skill up to date after changes.
 - They wanted the drive to appear in Finder under **its own name**, not as "fuse-t"/"localhost".
-- Their Google Cloud project ("GDriveMount") is **published** (In production). Branding needed a home page and privacy policy on their website (`shashankkongara.com/gdrivemount/` and `/privacy/`). The built-in client is reused for StreamMount, so the Google consent screen says "GDriveMount".
+- Their Google Cloud project ("GDriveMount") is **published** (In production). Branding needed a home page and privacy policy on their website (`shashankkongara.com/gdrivemount/` and `/privacy/`). The built-in client is reused for ISA Mount, so the Google consent screen says "GDriveMount" until the user renames it under Google Auth Platform → Branding.
 
 ## Streaming root causes (learned on the first version, still the engine's design)
 
@@ -76,9 +96,9 @@ Installed on the Mac:
 The user reported "a lot of lag in audio and video" on a 13.9 GB 4K NF WEB-DL
 (about 1.5 MB/s). Measure **both layers** before blaming or fixing the engine:
 
-1. **Data delivery (StreamMount):** `scripts/playback_health.py "<file>"`. If
+1. **Data delivery (ISA Mount):** `scripts/playback_health.py "<file>"`. If
    `paused_for_cache` stays False with a healthy buffer and there are no dropped
-   frames, StreamMount and decoding are fine. They were: 100+ s buffered, 0 drops,
+   frames, ISA Mount and decoding are fine. They were: 100+ s buffered, 0 drops,
    avsync 0, a seek to 50 % resumed immediately.
 2. **The user's real setup:** which player they actually use, and where the sound goes:
    - `ps -axo comm | grep -iE "IINA|ISA|Movist|VLC|Infuse|QuickTime"` (they had ISA Player,
@@ -96,12 +116,12 @@ The user reported "a lot of lag in audio and video" on a 13.9 GB 4K NF WEB-DL
 **Why it was missed:** every earlier test muted audio and used IINA only. Always test
 with the user's player and audio route before concluding "it works".
 
-## StreamMount-specific lessons (don't repeat these)
+## ISA Mount-specific lessons (don't repeat these)
 
 **Building on the user's Mac (Command Line Tools only, no Xcode, macOS 27):**
 - SwiftUI `@State` is a **macro** there, and its plugin (`SwiftUIMacros`) only ships with Xcode. Using it fails with "external macro implementation type 'SwiftUIMacros.StateMacro' could not be found". Use `ObservableObject` + `@StateObject`/`@Published` per view (see `BrowserModel`, `ManageModel`). Avoid `@Observable`, `#Preview` and other macros.
 - Build with `xcrun swiftc -parse-as-library -swift-version 5 -target arm64-apple-macos15.0`. Swift-6 concurrency warnings in `GoogleAuth.swift` are harmless for now.
-- Go: build.sh finds or downloads Go into `~/Library/Application Support/StreamMount/toolchain`. FUSE-T headers at `/usr/local/include/fuse` are required. cgofuse dlopens `libfuse-t.dylib`.
+- Go: build.sh finds or downloads Go into `~/Library/Application Support/ISA Mount/toolchain`. FUSE-T headers at `/usr/local/include/fuse` are required. cgofuse dlopens `libfuse-t.dylib`.
 
 **Finder:**
 - FUSE-T names every mount's server "fuse-t" under **Locations**. `-o location=X` sets a **host name**: "sai_drive" isn't resolvable, so it became "localhost". Locations can't show an arbitrary name.
@@ -135,13 +155,13 @@ with the user's player and audio route before concluding "it works".
 
   Split commands, use the Read/Edit/Write tools with `_host` for file changes, and when something stays blocked, stop and hand the user the exact command. Never work around a denial.
 - Sync files container → Mac with Write/Edit (`_host`), then compare `md5 -q` (Mac) against `md5sum` (container).
-- Restart the engine with `launchctl kickstart -k gui/501/com.streammount.engine` (check `open_files` first), or ask the user to click **Restart** in the menu.
+- Restart the engine with `launchctl kickstart -k gui/501/com.isamount.engine` (check `open_files` and `/jobs` first), or ask the user to click **Restart** in the menu.
 
 ## Build / test / release checklist
 
 1. `cd engine && go test -tags nofuse -race ./...` (Linux is fine).
-2. Sync changed files to `~/Documents/Projects/StreamMount` and verify md5.
+2. Work directly in `~/Documents/Projects/isa-mount-mac` on the Mac.
 3. On the Mac: `bash build.sh`, quit the app, `ditto` the build into `/Applications`, `open` it.
 4. Engine changes need an engine restart (check playback first). App-only changes don't.
 5. Verify: `mount | grep "ISA Mount"`, `curl 127.0.0.1:5574/status`, the window/front checks, and `scripts/playback_health.py` (preferred), `iina_seek_test.py` or `play_sim.py` for streaming.
-6. Commit + push to `isa-mount-mac`. Update the README (+ diagrams) and this skill (repo `skill/` and `~/.claude/skills/gdrive-stream-mount` on the Mac).
+6. Commit + push to `isa-mount-mac`. Update the README (+ diagrams) and this skill (repo `skill/` and `~/.claude/skills/isa-mount` on the Mac).

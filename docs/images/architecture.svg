@@ -33,7 +33,7 @@
 
   <!-- Engine -->
   <rect x="380" y="250" width="312" height="150" rx="14" fill="#F5F3FF" stroke="#7C3AED" stroke-width="2.5"/>
-  <text x="536" y="280" text-anchor="middle" font-size="17" font-weight="700" fill="#4C1D95">streammount-engine</text>
+  <text x="536" y="280" text-anchor="middle" font-size="17" font-weight="700" fill="#4C1D95">ISA Mount Engine</text>
   <text x="536" y="302" text-anchor="middle" font-size="13" fill="#5B21B6">runs in the background (launchd agent)</text>
   <text x="400" y="330" font-size="13" fill="#4C1D95">• finds the movie you're watching</text>
   <text x="400" y="350" font-size="13" fill="#4C1D95">• downloads ahead of you, 8 at a time</text>

@@ -46,7 +46,7 @@ const (
 var errCancelled = errors.New("cancelled")
 
 type Engine struct {
-	drive    *Drive
+	drives   map[string]*Drive // by account ID
 	cacheDir string
 	maxAhead int64
 	cacheMax int64
@@ -64,6 +64,7 @@ type Engine struct {
 
 type File struct {
 	e    *Engine
+	drv  *Drive
 	id   string
 	name string
 	size int64
@@ -98,14 +99,14 @@ type job struct {
 	started bool
 }
 
-func NewEngine(d *Drive, cacheDir string, maxAhead, cacheMax int64, workers int) (*Engine, error) {
+func NewEngine(drives map[string]*Drive, cacheDir string, maxAhead, cacheMax int64, workers int) (*Engine, error) {
 	if err := os.RemoveAll(cacheDir); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return nil, err
 	}
-	e := &Engine{drive: d, cacheDir: cacheDir, maxAhead: maxAhead, cacheMax: cacheMax,
+	e := &Engine{drives: drives, cacheDir: cacheDir, maxAhead: maxAhead, cacheMax: cacheMax,
 		sched: newScheduler(), files: map[string]*File{}}
 	for i := 0; i < workers; i++ {
 		go e.worker()
@@ -120,7 +121,7 @@ func (e *Engine) Open(n *Node) *File {
 	f := e.files[n.ID]
 	if f == nil {
 		nblk := (n.Size + blockSize - 1) / blockSize
-		f = &File{e: e, id: n.ID, name: n.Name, size: n.Size, nblk: nblk,
+		f = &File{e: e, drv: e.drives[n.Acct], id: n.ID, name: n.Name, size: n.Size, nblk: nblk,
 			have: make([]uint64, (nblk+63)/64), inflight: map[int64]*job{}}
 		e.files[n.ID] = f
 	}
@@ -355,7 +356,7 @@ func (e *Engine) worker() {
 		if off+n > f.size {
 			n = f.size - off
 		}
-		err := e.fetch(f.id, off, buf[:n])
+		err := e.fetch(f.drv, f.id, off, buf[:n])
 		if err == nil {
 			f.mu.Lock()
 			if err = f.ensureFD(); err == nil {
@@ -378,14 +379,14 @@ func (e *Engine) worker() {
 	}
 }
 
-func (e *Engine) fetch(id string, off int64, buf []byte) error {
+func (e *Engine) fetch(d *Drive, id string, off int64, buf []byte) error {
 	var last error
 	for attempt := 0; attempt < 10; attempt++ {
 		if attempt > 0 {
 			backoff(attempt, last)
 		}
 		strict := attempt < 5 // later attempts accept slow connections
-		err := e.fetchOnce(id, off, buf, strict)
+		err := e.fetchOnce(d, id, off, buf, strict)
 		if err == nil {
 			return nil
 		}
@@ -399,7 +400,7 @@ func (e *Engine) fetch(id string, off int64, buf []byte) error {
 
 var errSlow = errors.New("connection too slow")
 
-func (e *Engine) fetchOnce(id string, off int64, buf []byte, strict bool) error {
+func (e *Engine) fetchOnce(d *Drive, id string, off int64, buf []byte, strict bool) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	start := time.Now()
@@ -427,7 +428,10 @@ func (e *Engine) fetchOnce(id string, off int64, buf []byte, strict bool) error 
 			}
 		}()
 	}
-	resp, err := e.drive.Range(ctx, id, off, int64(len(buf)))
+	if d == nil {
+		return errNotFound
+	}
+	resp, err := d.Range(ctx, id, off, int64(len(buf)))
 	if err != nil {
 		if slow.Load() {
 			e.slowRetries.Add(1)
@@ -566,6 +570,8 @@ type status struct {
 	Queued        int          `json:"queued_blocks"`
 	CacheMB       int64        `json:"cache_mb"`
 	OpenFiles     []fileStatus `json:"open_files"`
+	Accounts      []acctStatus `json:"accounts"`
+	Listings      int64        `json:"folder_listings"`
 }
 
 func (e *Engine) Status() status {

@@ -48,7 +48,7 @@ func newTestEngine(t *testing.T, size int64, ahead int64) (*Engine, *fakeDrive, 
 	srv := httptest.NewServer(fd)
 	t.Cleanup(srv.Close)
 	d := &Drive{client: srv.Client(), apiBase: srv.URL}
-	e, err := NewEngine(d, t.TempDir()+"/cache", ahead, 1<<40, 8)
+	e, err := NewEngine(map[string]*Drive{"": d}, t.TempDir()+"/cache", ahead, 1<<40, 8)
 	if err != nil {
 		t.Fatal(err)
 	}

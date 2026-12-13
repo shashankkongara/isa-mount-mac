@@ -2,22 +2,25 @@ import AppKit
 import SwiftUI
 
 @main
-struct StreamMountApp: App {
+struct ISAMountApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var state = AppState()
+    @StateObject private var browser = BrowserStore()
 
     var body: some Scene {
         MenuBarExtra {
-            MenuPanel().environmentObject(state)
+            MenuPanel().environmentObject(state).environmentObject(browser)
         } label: {
             MenuIcon(state: state)
         }
         .menuBarExtraStyle(.window)
 
         Window("ISA Mount", id: "main") {
-            MainWindow().environmentObject(state)
+            MainWindow().environmentObject(state).environmentObject(browser)
         }
         .windowResizability(.contentMinSize)
+        .defaultSize(width: 1120, height: 700)
+        .commands { BrowserCommands(store: browser) }
         .defaultLaunchBehavior(state.needsSetup ? .presented : .suppressed)
     }
 }

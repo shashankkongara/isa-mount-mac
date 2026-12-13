@@ -18,12 +18,12 @@ struct MainWindow: View {
                 } else if !state.signedIn {
                     SignInStep()
                 } else {
-                    ManageView()
+                    Shell()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minWidth: 560, minHeight: 600)
+        .frame(minWidth: 900, minHeight: 560)
         .onAppear { NSApp.activate(ignoringOtherApps: true) }
     }
 }
@@ -85,16 +85,16 @@ struct SignInStep: View {
     var body: some View {
         VStack(spacing: 24) {
             StepHeader(step: "Step 2 of 3", title: "Sign in with Google",
-                       text: "ISA Mount only asks for read-only access. Nothing on your Drive can be changed or deleted.")
+                       text: "ISA Mount streams your Drive files, and lets Finder rename, move and make folders on Drive. Anything you delete goes to Drive's trash, where you can restore it.")
             Button {
-                state.signIn()
+                state.signIn(write: true)
             } label: {
                 Label(state.busy ?? "Sign in with Google", systemImage: "person.crop.circle.badge.checkmark")
                     .frame(minWidth: 260)
             }
             .controlSize(.large).buttonStyle(.borderedProminent).disabled(state.busy != nil)
             VStack(spacing: 4) {
-                Text("Your browser opens Google's sign-in page.")
+                Text("Your browser opens Google's sign-in page. You can add more accounts later.")
                 Text("If Google says the app isn't verified, click **Advanced → Go to GDriveMount**.")
             }
             .font(.callout).foregroundStyle(.secondary)
@@ -104,7 +104,9 @@ struct SignInStep: View {
 }
 
 final class ManageModel: ObservableObject {
-    @Published var showBrowser = false
+    @Published var browsing: Account?
+    @Published var removing: Account?
+    @Published var linkAccount = ""
     @Published var link = ""
     @Published var adding = false
     @Published var showAdvanced = false
@@ -114,56 +116,70 @@ final class ManageModel: ObservableObject {
 
 struct ManageView: View {
     @EnvironmentObject var state: AppState
+    @EnvironmentObject var browser: BrowserStore
     @StateObject private var m = ManageModel()
 
     var body: some View {
         Form {
             Section {
-                HStack {
-                    Image(systemName: "person.crop.circle.fill").font(.title).foregroundStyle(.secondary)
-                    VStack(alignment: .leading) {
-                        Text(state.config.account_email ?? "Signed in").font(.headline)
-                        Text(state.config.custom_client == true ? "Using your own Google client" : "Read-only access")
-                            .font(.caption).foregroundStyle(.secondary)
+                ForEach(state.accounts) { a in AccountRow(account: a, model: m) }
+                HStack(spacing: 12) {
+                    Button {
+                        state.signIn(write: true)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "plus.circle.fill").font(.title2).foregroundStyle(.tint)
+                                .frame(width: 30)
+                            Text(state.busy ?? "Add another Google account")
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
                     }
-                    Spacer()
-                    Button("Sign out") { state.signOut() }
+                    .buttonStyle(.plain)
                 }
+                .disabled(state.busy != nil)
+            } header: {
+                Text("Google accounts")
+            } footer: {
+                Text("Accounts marked “Can organise files” let you rename, move, make folders and delete in Finder. Deleted items go to Drive's trash.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding(.top, 4)
             }
 
             Section {
                 if state.config.mounts.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Step 3 of 3: choose what to show in Finder").font(.headline)
-                        Text("Pick shared drives or folders from your Google account, or paste a folder link.")
+                        Text("Click Browse next to an account to pick shared drives, folders or files, or paste a Drive link below.")
                             .foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 6)
                 }
-                ForEach(state.config.mounts) { m in
+                ForEach(state.config.mounts) { item in
                     HStack {
-                        Image(systemName: m.symbol).foregroundStyle(.tint).frame(width: 22)
+                        Image(systemName: item.symbol).foregroundStyle(.tint).frame(width: 22)
                         VStack(alignment: .leading) {
-                            Text(m.name)
-                            Text(m.kindLabel).font(.caption).foregroundStyle(.secondary)
+                            Text(item.name)
+                            Text(caption(item)).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button { state.openInFinder(m) } label: { Image(systemName: "folder") }
+                        Button { state.openInFinder(item) } label: { Image(systemName: "folder") }
                             .buttonStyle(.borderless).help("Open in Finder").disabled(!state.mounted)
-                        Button(role: .destructive) { state.remove(m) } label: { Image(systemName: "minus.circle") }
-                            .buttonStyle(.borderless).help("Remove from Finder")
+                        Button(role: .destructive) { state.remove(item) } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless).help("Remove from Finder (nothing is deleted on Drive)")
                     }
                 }
                 HStack {
-                    Button {
-                        m.showBrowser = true
-                    } label: { Label("Choose from Google Drive…", systemImage: "plus") }
-                    Spacer()
-                }
-                HStack {
-                    TextField("…or paste a Google Drive folder link", text: $m.link)
+                    TextField("Paste a Google Drive folder or file link", text: $m.link)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit(addLink)
+                    if state.accounts.count > 1 {
+                        Picker("", selection: $m.linkAccount) {
+                            ForEach(state.accounts) { Text($0.email).tag($0.id) }
+                        }
+                        .labelsHidden().frame(maxWidth: 170)
+                    }
                     Button(m.adding ? "Adding…" : "Add", action: addLink)
                         .disabled(m.link.trimmingCharacters(in: .whitespaces).isEmpty || m.adding)
                 }
@@ -178,7 +194,7 @@ struct ManageView: View {
                 }
                 .font(.callout)
                 if state.mounted {
-                    Text("Tip: click Open in Finder, then drag the \(state.config.mounts.count == 1 ? state.config.mounts[0].name : "ISA Mount") folder from your home folder into Finder's sidebar to keep it one click away.")
+                    Text("Tip: click Open in Finder, then drag the \(sidebarName) folder from your home folder into Finder's sidebar to keep it one click away.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -191,6 +207,12 @@ struct ManageView: View {
                 }
                 Text("Only the parts you watch are stored. The cache is cleared every time the Mac restarts.")
                     .font(.caption).foregroundStyle(.secondary)
+                Picker("Play videos with", selection: $browser.playerPath) {
+                    Text("The Mac's default app").tag("")
+                    ForEach(Players.videoApps, id: \.self) { url in
+                        Text(url.deletingPathExtension().lastPathComponent).tag(url.path)
+                    }
+                }
                 Toggle("Open ISA Mount at login", isOn: Binding(get: { state.launchAtLogin },
                                                                   set: { state.setLaunchAtLogin($0) }))
                 if Players.iinaInstalled {
@@ -243,16 +265,84 @@ struct ManageView: View {
             }
         }
         .formStyle(.grouped)
-        .sheet(isPresented: $m.showBrowser) { BrowserSheet().environmentObject(state) }
+        .sheet(item: $m.browsing) { a in BrowserSheet(account: a).environmentObject(state) }
+        .confirmationDialog("Remove \(m.removing?.email ?? "this account")?",
+                            isPresented: Binding(get: { m.removing != nil }, set: { if !$0 { m.removing = nil } }),
+                            presenting: m.removing) { a in
+            Button("Remove Account", role: .destructive) { state.removeAccount(a) }
+        } message: { a in
+            Text("Its \(state.items(of: a).count) item(s) leave Finder. Nothing is deleted on Google Drive.")
+        }
+    }
+
+    private var sidebarName: String {
+        let ms = state.config.mounts
+        return ms.count == 1 && ms[0].kind != "file" ? ms[0].name : "ISA Mount"
+    }
+
+    private func caption(_ item: MountItem) -> String {
+        guard state.accounts.count > 1, let a = state.account(id: item.account) else { return item.kindLabel }
+        return "\(item.kindLabel) · \(a.email)"
     }
 
     private func addLink() {
         let l = m.link
+        guard let a = state.account(id: m.linkAccount.isEmpty ? nil : m.linkAccount) else { return }
         m.adding = true
         Task {
-            await state.addLink(l)
+            await state.addLink(l, account: a)
             m.adding = false
             if state.errorMessage == nil { m.link = "" }
         }
+    }
+}
+
+/// One Google account: what it can do, Browse, and a menu to sign in again or remove it.
+struct AccountRow: View {
+    @EnvironmentObject var state: AppState
+    let account: Account
+    @ObservedObject var model: ManageModel
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                Circle().fill(Color.accentColor.opacity(0.18))
+                Text(String(account.email.prefix(1)).uppercased()).font(.headline).foregroundStyle(.tint)
+            }
+            .frame(width: 30, height: 30)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(account.email).font(.headline).lineLimit(1)
+                HStack(spacing: 4) {
+                    if let p = state.problem(account) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Text(p).foregroundStyle(.orange)
+                    } else {
+                        Image(systemName: account.canWrite ? "pencil" : "lock")
+                        Text(account.canWrite ? "Can organise files" : "Read-only")
+                    }
+                    Text("· \(state.items(of: account).count) in Finder")
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if state.problem(account) != nil {
+                Button("Sign in again") { state.signIn(write: account.canWrite, again: account) }
+                    .disabled(state.busy != nil)
+            }
+            Button("Browse…") { model.browsing = account }
+            Menu {
+                if !account.canWrite {
+                    Button("Allow organising files…") { state.signIn(write: true, again: account) }
+                }
+                Button("Sign in again…") { state.signIn(write: account.canWrite, again: account) }
+                Divider()
+                Button("Remove account…", role: .destructive) { model.removing = account }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .disabled(state.busy != nil)
+        }
+        .padding(.vertical, 2)
     }
 }

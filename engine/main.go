@@ -27,52 +27,109 @@ func onSignal(fn func()) {
 
 func main() {
 	home, _ := os.UserHomeDir()
-	app := home + "/Library/Application Support/StreamMount"
+	app := home + "/Library/Application Support/ISA Mount"
 	confPath := flag.String("config", app+"/config.json", "config written by the ISA Mount app")
 	mnt := flag.String("mount", home+"/ISA Mount", "mount point")
-	cacheDir := flag.String("cache", home+"/Library/Caches/StreamMount/blocks", "cache directory (wiped on start)")
+	cacheDir := flag.String("cache", home+"/Library/Caches/ISA Mount/blocks", "cache directory (wiped on start)")
 	statusAddr := flag.String("status", "127.0.0.1:5574", "status HTTP address (empty to disable)")
 	fuseOpts := flag.String("o", "", "extra comma-separated FUSE options")
 	ttl := flag.Duration("dir-ttl", 60*time.Second, "how long folder listings are trusted")
 	flag.Parse()
 	log.SetFlags(log.LstdFlags)
 
-	cfg, refresh, err := loadConfig(*confPath)
+	cfg, err := loadConfig(*confPath)
 	if err != nil {
 		log.Fatalf("cannot start: %v", err)
 	}
 	if len(cfg.Mounts) == 0 {
 		log.Fatalf("cannot start: no drives or folders selected (add one in the ISA Mount app)")
 	}
-	d := NewDrive(cfg.ClientID, cfg.ClientSecret, refresh)
+	drives := map[string]*Drive{}
+	backends := map[string]*Backend{}
+	writable := false
+	for _, a := range cfg.Accounts {
+		d := NewDrive(cfg.ClientID, cfg.ClientSecret, a.refresh)
+		drives[a.ID] = d
+		backends[a.ID] = &Backend{Lister: d, W: d, CanWrite: a.CanWrite}
+		writable = writable || a.CanWrite
+	}
 
-	// Fail fast on a bad login; wait a while for the network after boot.
-	for attempt := 1; ; attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		_, err = d.List(ctx, cfg.Mounts[0].ID)
-		cancel()
-		if err == nil {
+	// Check each account once: fail fast when every login is bad, wait a
+	// while for the network after boot, and keep going with the accounts that
+	// work when only some do (the app shows which one needs signing in again).
+	health := newAccountHealth(cfg.Accounts)
+	pending := append([]Account{}, cfg.Accounts...)
+	for attempt := 1; len(pending) > 0; attempt++ {
+		var retry []Account
+		var lastErr error
+		for _, a := range pending {
+			probe := ""
+			for _, m := range cfg.Mounts {
+				if m.Account == a.ID && m.Kind != "file" {
+					probe = m.ID
+					break
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			if probe != "" {
+				_, err = drives[a.ID].List(ctx, probe)
+			} else {
+				_, err = drives[a.ID].realID(ctx, "root")
+			}
+			cancel()
+			switch {
+			case err == nil:
+				health.set(a.ID, nil)
+			case isFatal(err):
+				log.Printf("account %s: cannot list drive: %v", a.label(), err)
+				health.set(a.ID, err)
+			default:
+				retry = append(retry, a)
+				lastErr = err
+			}
+		}
+		pending = retry
+		if len(pending) == 0 {
 			break
 		}
-		if isFatal(err) {
-			log.Fatalf("cannot list drive: %v", err) // the app shows "sign in again" on invalid_grant
-		}
 		if attempt >= 20 {
-			log.Fatalf("cannot list drive: %v", err)
+			for _, a := range pending {
+				health.set(a.ID, lastErr)
+			}
+			break
 		}
-		log.Printf("waiting for drive (%v)", err)
+		log.Printf("waiting for drive (%v)", lastErr)
 		time.Sleep(3 * time.Second)
+	}
+	if !health.anyOK() {
+		// the app shows "sign in again" on invalid_grant
+		log.Fatalf("cannot list drive: %v", health.firstErr())
+	}
+
+	// Items that are single files need their size before they can be shown.
+	for i, m := range cfg.Mounts {
+		if m.Kind != "file" || drives[m.Account] == nil {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		n, err := drives[m.Account].Get(ctx, m.ID)
+		cancel()
+		if err != nil {
+			log.Printf("file %s: %v", m.Name, err)
+			continue
+		}
+		cfg.Mounts[i].node = n
 	}
 
 	cacheGB := cfg.CacheMaxGB
 	if cacheGB <= 0 {
 		cacheGB = autoCacheGB(home)
 	}
-	e, err := NewEngine(d, *cacheDir, cfg.AheadMB<<20, cacheGB<<30, cfg.Workers)
+	e, err := NewEngine(drives, *cacheDir, cfg.AheadMB<<20, cacheGB<<30, cfg.Workers)
 	if err != nil {
 		log.Fatal(err)
 	}
-	t := NewTree(d, cfg.Mounts, *ttl)
+	t := NewTree(backends, cfg.Mounts, *ttl)
 
 	if *statusAddr != "" {
 		go func() {
@@ -80,8 +137,23 @@ func main() {
 				w.Header().Set("Content-Type", "application/json")
 				enc := json.NewEncoder(w)
 				enc.SetIndent("", "  ")
-				enc.Encode(e.Status())
+				st := e.Status()
+				st.Accounts = health.list()
+				st.Listings = t.Listings.Load()
+				enc.Encode(st)
 			})
+			// The app calls this from its Refresh button and after it changes
+			// something on Drive itself (the built-in file browser).
+			http.HandleFunc("/refresh", func(w http.ResponseWriter, r *http.Request) {
+				t.Refresh()
+				w.Write([]byte("ok\n"))
+			})
+			NewUnzipper(func(acct string) zipDrive {
+				if d := drives[acct]; d != nil {
+					return d
+				}
+				return nil
+			}, t.Refresh).handle(http.DefaultServeMux)
 			log.Printf("status: %v", http.ListenAndServe(*statusAddr, nil))
 		}()
 	}
@@ -95,9 +167,9 @@ func main() {
 	for _, m := range cfg.Mounts {
 		names = append(names, m.Name)
 	}
-	log.Printf("streammount: mounting %d item(s) at %s: %s (cache %d GB, read-ahead %d MB, %d workers)",
+	log.Printf("isa-mount: mounting %d item(s) at %s: %s (cache %d GB, read-ahead %d MB, %d workers)",
 		len(cfg.Mounts), *mnt, strings.Join(names, ", "), cacheGB, cfg.AheadMB, cfg.Workers)
-	if !mount(e, t, *mnt, opts) {
+	if !mount(e, t, writable, *mnt, opts) {
 		log.Fatal("mount failed")
 	}
 	log.Printf("unmounted")

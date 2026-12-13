@@ -4,9 +4,9 @@
 Usage: python3 playback_health.py "/Users/<you>/ISA Mount/<movie>.mkv"
 
 Plays 30 s, seeks to 50 %, plays 24 s, printing every 3 s:
-  paused_for_cache  -> True means the player is waiting for data (StreamMount's job)
+  paused_for_cache  -> True means the player is waiting for data (ISA Mount's job)
   buffered          -> seconds of video the player has read ahead
-  dropped_vo/dec, delayed -> decoder/display can't keep up (Mac/player, not StreamMount)
+  dropped_vo/dec, delayed -> decoder/display can't keep up (Mac/player, not ISA Mount)
   avsync            -> player's own A/V offset. It does NOT include AirPlay/Bluetooth
                        output latency, so "0.0" here can still sound late to the user.
 Also prints codec, resolution and hwdec mode. Kills IINA before and after.

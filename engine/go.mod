@@ -1,4 +1,4 @@
-module streammount
+module isamount
 
 go 1.24
 

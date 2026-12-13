@@ -6,12 +6,18 @@ import Network
 /// Google sign-in for desktop apps: the system browser + a one-shot local
 /// web server on 127.0.0.1 (the "loopback" flow) with PKCE.
 enum GoogleAuth {
-    static let scope = "https://www.googleapis.com/auth/drive.readonly"
+    /// Full access lets Finder rename, move, make folders and trash on Drive.
+    static let scopeFull = "https://www.googleapis.com/auth/drive"
+    static let scopeReadOnly = "https://www.googleapis.com/auth/drive.readonly"
 
     struct Tokens {
         let accessToken: String
         let refreshToken: String?
         let expiresIn: Double
+        let scope: String
+
+        var canWrite: Bool { scope.split(separator: " ").contains { $0 == GoogleAuth.scopeFull } }
+        var canRead: Bool { canWrite || scope.split(separator: " ").contains { $0 == GoogleAuth.scopeReadOnly } }
     }
 
     enum AuthError: LocalizedError {
@@ -25,7 +31,8 @@ enum GoogleAuth {
         }
     }
 
-    static func signIn(clientID: String, clientSecret: String) async throws -> Tokens {
+    static func signIn(clientID: String, clientSecret: String, write: Bool,
+                       loginHint: String? = nil) async throws -> Tokens {
         let verifier = randomURLSafe(64)
         let challenge = base64url(Data(SHA256.hash(data: Data(verifier.utf8))))
         let state = randomURLSafe(24)
@@ -39,13 +46,16 @@ enum GoogleAuth {
             .init(name: "client_id", value: clientID),
             .init(name: "redirect_uri", value: redirect),
             .init(name: "response_type", value: "code"),
-            .init(name: "scope", value: scope),
+            // Ask for both: Google's consent page lists them as separate boxes, so the
+            // person picks there. Unticking "edit" leaves the account read-only.
+            .init(name: "scope", value: "\(scopeFull) \(scopeReadOnly)"),
             .init(name: "code_challenge", value: challenge),
             .init(name: "code_challenge_method", value: "S256"),
             .init(name: "access_type", value: "offline"),
-            .init(name: "prompt", value: "consent select_account"),
+            .init(name: "prompt", value: loginHint == nil ? "consent select_account" : "consent"),
             .init(name: "state", value: state),
         ]
+        if let loginHint { c.queryItems?.append(.init(name: "login_hint", value: loginHint)) }
         await MainActor.run { _ = NSWorkspace.shared.open(c.url!) }
         let code = try await server.waitForCode()
         return try await tokenRequest([
@@ -74,7 +84,8 @@ enum GoogleAuth {
             throw AuthError.exchange(msg)
         }
         return Tokens(accessToken: access, refreshToken: obj["refresh_token"] as? String,
-                      expiresIn: (obj["expires_in"] as? Double) ?? 3600)
+                      expiresIn: (obj["expires_in"] as? Double) ?? 3600,
+                      scope: (obj["scope"] as? String) ?? "")
     }
 
     static func formEscape(_ s: String) -> String {
@@ -98,7 +109,7 @@ enum GoogleAuth {
 /// Accepts the single browser redirect carrying ?code=…&state=….
 final class LoopbackServer: @unchecked Sendable {
     private let listener: NWListener
-    private let queue = DispatchQueue(label: "streammount.oauth")
+    private let queue = DispatchQueue(label: "isamount.oauth")
     private let state: String
     private var waiter: CheckedContinuation<String, Error>?
     private var result: Result<String, Error>?

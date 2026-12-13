@@ -4,12 +4,12 @@
 <dict>
   <key>CFBundleName</key><string>ISA Mount</string>
   <key>CFBundleDisplayName</key><string>ISA Mount</string>
-  <key>CFBundleIdentifier</key><string>com.streammount.app</string>
+  <key>CFBundleIdentifier</key><string>com.isamount.app</string>
   <key>CFBundleExecutable</key><string>ISA Mount</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>2.1.0</string>
-  <key>CFBundleVersion</key><string>3</string>
+  <key>CFBundleShortVersionString</key><string>2.3.0</string>
+  <key>CFBundleVersion</key><string>11</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
   <key>NSHighResolutionCapable</key><true/>

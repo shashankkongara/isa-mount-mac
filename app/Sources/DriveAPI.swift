@@ -1,11 +1,19 @@
 import Foundation
 
-/// A drive or folder the user can mount.
+/// A drive, folder or file the user can show in Finder.
 struct DriveItem: Identifiable, Hashable {
     let id: String
     let name: String
-    let kind: String // my_drive | shared_drive | folder
-    var asMount: MountItem { MountItem(name: name, id: id, kind: kind) }
+    let kind: String // my_drive | shared_drive | folder | file
+    var size: Int64? = nil
+
+    var isFolder: Bool { kind != "file" }
+    var symbol: String { kindSymbol(kind) }
+    var sizeText: String? {
+        guard let size else { return nil }
+        return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+    }
+    func asMount(account: String) -> MountItem { MountItem(name: name, id: id, kind: kind, account: account) }
 }
 
 /// Caches and refreshes the short-lived access token.
@@ -42,7 +50,7 @@ struct DriveAPI {
         var errorDescription: String? {
             switch self {
             case .http(let c, let m): return "Google Drive error \(c): \(m)"
-            case .notFolder: return "That link is a file, not a folder or shared drive."
+            case .notFolder: return "That link is a Google Doc, Sheet or Slides file, which can't be shown in Finder."
             case .badLink: return "Couldn't find a folder ID in that link."
             }
         }
@@ -89,22 +97,51 @@ struct DriveAPI {
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    func sharedWithMeFolders() async throws -> [DriveItem] {
-        try await folders(query: "sharedWithMe = true and mimeType = '\(Self.folderMime)' and trashed = false")
+    /// Folders and streamable files (Google Docs/Sheets can't be shown in Finder).
+    private static let showable = "(mimeType = '\(folderMime)' or not mimeType contains 'application/vnd.google-apps.')"
+
+    func sharedWithMe() async throws -> [DriveItem] {
+        try await items(query: "sharedWithMe = true and \(Self.showable) and trashed = false")
     }
 
-    func childFolders(of id: String) async throws -> [DriveItem] {
-        try await folders(query: "'\(id)' in parents and mimeType = '\(Self.folderMime)' and trashed = false")
+    func children(of id: String) async throws -> [DriveItem] {
+        try await items(query: "'\(Self.quote(id))' in parents and \(Self.showable) and trashed = false")
     }
 
-    private func folders(query: String) async throws -> [DriveItem] {
-        try await all("files", [
-            "q": query, "fields": "nextPageToken,files(id,name)", "pageSize": "1000", "orderBy": "name",
+    /// Searches every drive this account can see by name.
+    func search(_ text: String) async throws -> [DriveItem] {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return [] }
+        return try await items(query: "name contains '\(Self.quote(t))' and \(Self.showable) and trashed = false",
+                               limit: 200)
+    }
+
+    static func quote(_ s: String) -> String {
+        s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
+    }
+
+    private func items(query: String, limit: Int = .max) async throws -> [DriveItem] {
+        var q: [String: String] = [
+            "q": query, "fields": "nextPageToken,files(id,name,mimeType,size)",
+            "pageSize": String(min(limit, 1000)), "orderBy": "folder,name",
             "supportsAllDrives": "true", "includeItemsFromAllDrives": "true", "corpora": "allDrives",
-        ], key: "files").compactMap { f in
-            guard let id = f["id"] as? String, let name = f["name"] as? String else { return nil }
-            return DriveItem(id: id, name: name, kind: "folder")
+        ]
+        var out: [DriveItem] = []
+        while out.count < limit {
+            let page = try await get("files", q)
+            for f in (page["files"] as? [[String: Any]]) ?? [] {
+                guard let id = f["id"] as? String, let name = f["name"] as? String else { continue }
+                if (f["mimeType"] as? String) == Self.folderMime {
+                    out.append(DriveItem(id: id, name: name, kind: "folder"))
+                } else {
+                    out.append(DriveItem(id: id, name: name, kind: "file",
+                                         size: Int64((f["size"] as? String) ?? "") ?? 0))
+                }
+            }
+            guard let next = page["nextPageToken"] as? String, !next.isEmpty else { break }
+            q["pageToken"] = next
         }
+        return out
     }
 
     /// Turns a pasted Drive link (or bare ID) into a mountable item with its real name.
@@ -114,17 +151,21 @@ struct DriveAPI {
            let d = try? await get("drives/\(id)", ["fields": "id,name"]), let name = d["name"] as? String {
             return DriveItem(id: id, name: name, kind: "shared_drive")
         }
-        let f = try await get("files/\(id)", ["fields": "id,name,mimeType", "supportsAllDrives": "true"])
-        guard (f["mimeType"] as? String) == Self.folderMime else { throw APIError.notFolder }
-        return DriveItem(id: id, name: (f["name"] as? String) ?? id, kind: "folder")
+        let f = try await get("files/\(id)", ["fields": "id,name,mimeType,size", "supportsAllDrives": "true"])
+        let name = (f["name"] as? String) ?? id
+        let mime = (f["mimeType"] as? String) ?? ""
+        if mime == Self.folderMime { return DriveItem(id: id, name: name, kind: "folder") }
+        guard !mime.hasPrefix("application/vnd.google-apps.") else { throw APIError.notFolder }
+        return DriveItem(id: id, name: name, kind: "file", size: Int64((f["size"] as? String) ?? ""))
     }
 
     static func extractID(_ link: String) -> String? {
         let s = link.trimmingCharacters(in: .whitespacesAndNewlines)
-        for pattern in ["folders/([A-Za-z0-9_-]+)", "[?&]id=([A-Za-z0-9_-]+)", "^([A-Za-z0-9_-]{10,})$"] {
+        for pattern in ["folders/([A-Za-z0-9_-]+)", "file/d/([A-Za-z0-9_-]+)", "[?&]id=([A-Za-z0-9_-]+)",
+                        "^([A-Za-z0-9_-]{10,})$"] {
             if let r = s.range(of: pattern, options: .regularExpression) {
                 let m = String(s[r])
-                let id = m.replacingOccurrences(of: "folders/", with: "")
+                let id = m.replacingOccurrences(of: "folders/", with: "").replacingOccurrences(of: "file/d/", with: "")
                     .replacingOccurrences(of: "?id=", with: "").replacingOccurrences(of: "&id=", with: "")
                 if !id.isEmpty { return id }
             }

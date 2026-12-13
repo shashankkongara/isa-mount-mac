@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MenuPanel: View {
     @EnvironmentObject var state: AppState
+    @EnvironmentObject var browser: BrowserStore
 
     private var dot: Color {
         if state.authProblem || state.needsSetup { return .orange }
@@ -14,7 +15,7 @@ struct MenuPanel: View {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 30, height: 30)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("ISA Mount").font(.headline)
-                    Text(state.config.account_email ?? "~/ISA Mount").font(.caption).foregroundStyle(.secondary)
+                    Text(accountsText).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 HStack(spacing: 5) {
@@ -25,11 +26,14 @@ struct MenuPanel: View {
 
             if state.authProblem || state.needsSetup {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(state.authProblem ? "Google sign-in expired." : "Finish setting up ISA Mount.")
+                    Text(state.authProblem ? "A Google account needs signing in again." : "Finish setting up ISA Mount.")
                         .font(.callout)
                     Button(state.authProblem ? "Sign in again…" : "Open setup…") {
                         showWindow()
-                        if state.authProblem { state.signIn() }
+                        // With one account it's clear which; with several the window shows which one.
+                        if state.authProblem, state.accounts.count == 1, let a = state.accounts.first {
+                            state.signIn(write: a.canWrite, again: a)
+                        }
                     }
                     .controlSize(.small)
                 }
@@ -62,11 +66,28 @@ struct MenuPanel: View {
                 }
             }
 
+            ForEach(browser.unzips) { j in
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Label("Unzipping \(j.zip)", systemImage: "doc.zipper").lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text(String(format: "%.0f%%", j.progress * 100)).monospacedDigit()
+                    }
+                    .font(.callout)
+                    ProgressView(value: j.progress)
+                    if let left = browser.timeLeft(j) {
+                        Text(left).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+
             Divider()
             VStack(alignment: .leading, spacing: 0) {
                 Item(title: "Open ISA Mount folder", symbol: "folder") { state.openInFinder() }
                     .disabled(!state.mounted)
-                Item(title: "Drives & settings…", symbol: "gearshape") { showWindow() }
+                Item(title: "Browse files…", symbol: "rectangle.split.2x1") { showWindow() }
+                Item(title: "Refresh (pick up new files)", symbol: "arrow.triangle.2.circlepath") { browser.refresh() }
+                    .disabled(!state.mounted)
                 Item(title: state.mounted ? "Unmount" : "Mount",
                      symbol: state.mounted ? "eject" : "externaldrive.badge.plus") {
                     state.mounted ? state.unmountAll() : state.restart()
@@ -86,9 +107,18 @@ struct MenuPanel: View {
         }
         .padding(14)
         .frame(width: 320)
+        .onAppear { browser.checkJobs() }
     }
 
     private func showWindow() { WindowOpener.show() }
+
+    private var accountsText: String {
+        switch state.accounts.count {
+        case 0: return "~/ISA Mount"
+        case 1: return state.accounts[0].email
+        default: return "\(state.accounts.count) Google accounts"
+        }
+    }
 }
 
 private struct Stat: View {

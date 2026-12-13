@@ -4,7 +4,6 @@
 
 <h1 align="center">ISA Mount</h1>
 
-<p align="center"><sub>Formerly StreamMount</sub></p>
 
 <p align="center">
   <b>Watch videos from Google Drive on your Mac, straight from Finder, without downloading them first.</b><br>
@@ -17,10 +16,13 @@
 ISA Mount is **one Mac app** that does it all:
 
 - **No Terminal and no client ID to type.** Install, sign in with Google, pick your drives.
-- **Several drives or folders at once**, each a folder under `~/ISA Mount`.
-- **Read-only:** nothing on your Drive can be changed or deleted.
+- **Several drives or folders at once**, from **several Google accounts**, each a folder under `~/ISA Mount`.
+- **A built-in file browser:** sort by date, search the whole drive, see thumbnails, play,
+  rename, move, make folders, trash with undo, upload, and **unzip zips that are on Drive**.
+- **Organise from Finder too:** rename, move, new folder and Move to Trash change Google Drive.
+- **Refresh** picks up new files at once, even while a video plays.
 - **A streaming engine built for video** that plays 90 GB 4K remuxes smoothly, seeking included.
-- **A menu bar icon** with status, speed and what's playing.
+- **A menu bar icon** with status, speed, what's playing and unzip progress.
 
 <p align="center"><img src="docs/images/finder.svg" alt="ISA Mount in Finder and the menu bar panel" width="900"></p>
 
@@ -28,7 +30,7 @@ ISA Mount is **one Mac app** that does it all:
 
 1. [Install](#1-install)
 2. [First launch](#2-first-launch)
-3. [Everyday use](#3-everyday-use)
+3. [Everyday use](#3-everyday-use): the file browser, Finder, unzip, accounts
 4. [How the app works](#4-how-the-app-works)
 5. [How streaming works](#5-how-streaming-works)
 6. [Building from source](#6-building-from-source)
@@ -78,7 +80,8 @@ ISA Mount downloads the official signed installer and opens it. Click through it
 your Mac password. The page moves on by itself when it's done.
 
 **Step 2: Sign in with Google.** Your browser opens Google's sign-in page.
-- Choose your account and allow **read-only** access.
+- Choose your account and allow access. ISA Mount asks for full Drive access so you can
+  organise files; untick it on Google's page if you only want to watch (the app then stays read-only).
 - Google may show **"Google hasn't verified this app"**. That's expected for this app: click
   **Advanced → Go to GDriveMount**. (GDriveMount is the name of the Google project ISA Mount
   signs in through.)
@@ -107,9 +110,55 @@ your Mac password. The page moves on by itself when it's done.
   VLC or QuickTime). It starts in a few seconds. Jump anywhere and it resumes within a few seconds.
 - **It's automatic:** the drive mounts again at every login, even if the ISA Mount app isn't
   open. Turn on **Open ISA Mount at login** in Settings if you want the menu bar icon too.
-- **Dock icon:** click it to bring the Drives & settings window to the front, even if it's
+- **Dock icon:** click it to bring the ISA Mount window to the front, even if it's
   hidden behind other windows. Closing the window keeps ISA Mount in the menu bar;
   **Quit** closes the app, but the drive stays mounted.
+- **New files on Drive:** click **Refresh** (menu bar, or ↻ / ⌘R in the window). Finder and the
+  browser show them straight away, and a video that's playing keeps playing.
+
+### The file browser
+
+The ISA Mount window is a file browser for your drives, so you don't need Finder at all.
+
+| Part | What it does |
+|---|---|
+| **Sidebar** | Your drives, then **Recent**, **Starred** and **Trash** for each account, and **Accounts & Settings**. |
+| **List** | Name, Date Modified, Size, Kind. Click a column to sort; it starts newest first. **Folders on top** and **Videos and folders only** are in the filter menu. |
+| **Thumbnails** | ⌘1 switches to a grid with video thumbnails and lengths. |
+| **Search** | Typing filters the folder you're in. Press **Return** to search the whole drive. |
+| **Details** | ⌘I shows a preview, size, dates, resolution and length, with **Play**. |
+| **Play** | Double-click. Right-click → **Open With** for another player, or set **Play videos with** in Settings. |
+| **Organise** | Rename (⇧⌘R, or several at once with find and replace), **New Folder** (⇧⌘N), drag onto a folder, the path bar or the sidebar to move, **Move to…** (⇧⌘M), Cut / Move Files Here (⇧⌘X / ⇧⌘V), Duplicate, Star, Copy Link, Open in Google Drive, Show in Finder. |
+| **Trash** | ⌘⌫ moves to Google Drive's trash; **⌘Z** undoes the last rename, move, trash or new folder. **Put Back** in the Trash view restores. Nothing is ever deleted permanently. |
+| **Upload** | Drag files from Finder into the window. |
+| **Unzip** | Right-click a `.zip` → **Unzip to Folder**. See below. |
+
+### Organising in Finder
+
+With full access, Finder changes Google Drive directly: **rename** (click the name),
+**move** (drag into a folder), **New Folder** (⇧⌘N) and **Move to Trash** (⌘⌫, goes to Drive's
+trash). The items you added at the top level can't be renamed or moved, folders must be empty
+before Finder deletes them, and copying files *into* the drive from Finder isn't supported:
+use the browser's upload instead.
+
+### Unzipping zips on Drive
+
+Right-click a zip in the browser → **Unzip to Folder**. A folder named like the zip appears next
+to it, with the zip's folders and file dates. A banner at the top of the window (and the menu
+bar menu) shows percent, speed and time left; **Stop** ends it and keeps what's done.
+
+- Google Drive can't unzip on its servers, so every byte comes down to your Mac and goes back
+  up. Nothing is written to your disk: the zip is read in place and each file is streamed
+  straight into an upload. Speed is set by your upload speed (about 40 MB/s on a fast line,
+  so 100 GB takes around 45 minutes). Google allows about 750 GB of uploads per day.
+- It keeps going when you close the window or quit the app, but stops if the drive restarts.
+- `__MACOSX` and `.DS_Store` clutter is skipped. Password-protected files are skipped and listed.
+
+### Several Google accounts
+
+**Accounts & Settings → Add another Google account**. Each account's drives can be browsed and
+added separately; its ⋯ menu has **Sign in again…** and **Remove account…**. Moving files between
+two accounts isn't possible (Google doesn't allow it).
 
 ### Menu bar icon
 
@@ -123,15 +172,18 @@ your Mac password. The page moves on by itself when it's done.
 The panel shows:
 - your account, and each mounted item (click one to open it in Finder),
 - download speed, cache size, and the file that's playing,
-- **Open ISA Mount folder**, **Drives & settings…**, **Mount/Unmount**,
+- unzips in progress,
+- **Open ISA Mount folder**, **Browse files…**, **Refresh**, **Mount/Unmount**,
   **Restart (clears cache)**, **Show log**, **Quit**.
 
-### Drives & settings window
+### Accounts & Settings
 
 | Setting | What it does |
 |---|---|
+| **Google accounts** | Add, sign in again, or remove accounts. |
 | **In Finder** | Your mounted items. **−** removes one; the folder icon opens it. Add more with **Choose from Google Drive…** or a pasted link. Changes apply right away. |
 | **Cache size** | *Automatic* (25% of free space, 20–150 GB) or a fixed size. Only watched parts are stored, and **the cache is wiped at every restart**. |
+| **Play videos with** | The player the browser opens videos in. |
 | **Open ISA Mount at login** | Shows the menu bar icon after login. (The drive mounts either way.) |
 | **Optimize IINA for streaming** | Turns off three IINA features that read dozens of files at once on a network drive ([why](#why-optimize-iina)). |
 | **Advanced** | Use **your own Google client ID** instead of the built-in one, restart the engine, open the log. |
@@ -148,7 +200,7 @@ ISA Mount is two programs in one app bundle:
 | Part | Written in | Job |
 |---|---|---|
 | **ISA Mount.app** | Swift / SwiftUI | Setup, Google sign-in, picking drives, settings, menu bar. It **controls** the engine but doesn't stream anything itself. |
-| **streammount-engine** (inside the app, in `Contents/Helpers/`) | Go | The streaming file system. Runs in the background and keeps running after you quit the app. |
+| **ISA Mount Engine** (inside the app, in `Contents/Helpers/`) | Go | The streaming file system. Runs in the background and keeps running after you quit the app. |
 
 ```mermaid
 flowchart TB
@@ -161,10 +213,10 @@ flowchart TB
     subgraph DISK["Files it writes (in your home folder)"]
         CFG["config.json<br/>chosen drives, cache size"]
         TOK["token.json<br/>your Google login (mode 600)"]
-        PL["LaunchAgents/com.streammount.engine.plist"]
+        PL["LaunchAgents/com.isamount.engine.plist"]
     end
     subgraph BG["Background (no window)"]
-        LD[launchd] --> ENG[streammount-engine]
+        LD[launchd] --> ENG[ISA Mount Engine]
         ENG --> MNT[(~/ISA Mount)]
     end
     AUTH --> TOK
@@ -196,13 +248,13 @@ sequenceDiagram
     participant Google
     App->>App: start a one-time web server on 127.0.0.1:<random port><br/>make a secret "code verifier" (PKCE)
     App->>Browser: open Google sign-in page
-    You->>Browser: choose account, Allow (read-only)
+    You->>Browser: choose account, Allow
     Browser->>Google: consent
     Google-->>Browser: redirect to 127.0.0.1:<port>?code=…
     Browser->>App: delivers the one-time code
     App->>Google: exchange code + verifier
     Google-->>App: refresh token (long-lived) + access token (1 hour)
-    App->>App: save refresh token to token.json (only you can read it)
+    App->>App: save refresh token to token-<account>.json (only you can read it)
     App->>App: write config.json, start the engine
 ```
 
@@ -226,12 +278,12 @@ helpers:
 | What | Where |
 |---|---|
 | Your drives in Finder | `~/ISA Mount` |
-| Background engine | launchd agent `com.streammount.engine`, status at `127.0.0.1:5574` |
-| Settings and Google login | `~/Library/Application Support/StreamMount/{config,token}.json` (only you can read them) |
-| Cache and log | `~/Library/Caches/StreamMount`, `~/Library/Logs/StreamMount.log` |
+| Background engine | launchd agent `com.isamount.engine`, status at `127.0.0.1:5574` |
+| Settings and Google login | `~/Library/Application Support/ISA Mount/config.json` and `token-*.json` (only you can read them) |
+| Cache and log | `~/Library/Caches/ISA Mount`, `~/Library/Logs/ISA Mount.log` |
 
-Some internal names still say "StreamMount", the app's earlier name. They were kept so that
-existing sign-ins and settings carried over when the app was renamed.
+Updating from a version that used older internal names moves your settings, sign-ins and
+background engine over automatically on first launch.
 
 ---
 
@@ -304,7 +356,9 @@ downloads cancelled.
 ### Folders and Finder
 
 - **Folder listings** come from the Drive API and are kept for 60 seconds. After that the old
-  list shows instantly while a fresh one loads, so new uploads appear within about a minute.
+  list shows instantly while a fresh one loads, so new uploads appear within about a minute,
+  or at once with **Refresh** (the engine drops its listings and bumps folder dates, so macOS
+  asks again on the next look).
 - **Google Docs, Sheets and Slides** are hidden, since they aren't real files.
   **Duplicate names** get " (2)". **Shortcuts to folders** work.
 - **Spotlight is told not to index the drive** via a virtual `.metadata_never_index` file.
@@ -323,11 +377,12 @@ You can turn them back on in IINA's settings any time.
 
 ### The cache and your privacy
 
-- Downloaded pieces live in `~/Library/Caches/StreamMount/blocks`, and the **engine deletes them
+- Downloaded pieces live in `~/Library/Caches/ISA Mount/blocks`, and the **engine deletes them
   every time it starts**: after every restart, and when you click *Restart* or change drives.
 - If the cache goes over its size limit, the least recently watched closed videos are removed.
-- ISA Mount only ever requests **read-only** Drive access. Your login is in `token.json`,
-  readable only by your user account.
+- Your logins are in `token-<account>.json`, readable only by your user account. Without full
+  access the drive is read-only; with it, ISA Mount only changes files when you rename, move,
+  trash, upload or unzip.
 
 ---
 
@@ -346,7 +401,7 @@ cd isa-mount-mac
 ```
 
 ```bash
-STREAMMOUNT_CLIENT_ID="…apps.googleusercontent.com" STREAMMOUNT_CLIENT_SECRET="…" bash build.sh
+ISAMOUNT_CLIENT_ID="…apps.googleusercontent.com" ISAMOUNT_CLIENT_SECRET="…" bash build.sh
 ```
 
 This produces `build/ISAMount.noindex/ISA Mount.app` and `build/ISA Mount.dmg`.
@@ -374,12 +429,12 @@ This produces `build/ISAMount.noindex/ISA Mount.app` and `build/ISA Mount.dmg`.
 
 | Path | What |
 |---|---|
-| `app/Sources/` | The SwiftUI app. `StreamMountApp.swift` (scenes), `AppState.swift` (state and actions), `GoogleAuth.swift` (sign-in), `DriveAPI.swift` (listing drives and folders), `Engine.swift` (launchd agent, status, FUSE-T), `MainWindow.swift` / `Browser.swift` / `MenuPanel.swift` (UI) |
+| `app/Sources/` | The SwiftUI app. `ISAMountApp.swift` (scenes), `AppState.swift` (state and actions), `GoogleAuth.swift` (sign-in), `DriveAPI.swift` / `DriveFiles.swift` (Drive API), `Engine.swift` (launchd agent, status, refresh, unzip jobs, FUSE-T), `FileBrowser.swift` + `BrowserStore.swift` (the file browser), `MainWindow.swift` / `Browser.swift` / `MenuPanel.swift` (setup, settings, menu bar), `LegacyNames.swift` (moves an older install's files over) |
 | `app/Info.plist`, `app/tools/makeicon.swift` | App metadata; `makeicon.swift` renders `docs/images/icon.svg` (the one source of the app icon) at build time |
-| `engine/` | The streaming engine (Go). `engine.go` (blocks, streams, scheduler), `drive.go` (Google API), `tree.go` (folders), `fs.go` (FUSE), `config.go`, `main.go` |
+| `engine/` | The streaming engine (Go). `engine.go` (blocks, streams, scheduler), `drive.go` (Google API), `tree.go` (folders, rename/move/trash), `fs.go` (FUSE), `unzip.go` (unzip on Drive), `accounts.go`, `config.go`, `main.go` (incl. `/status`, `/refresh`, `/unzip`, `/jobs` on 127.0.0.1:5574) |
 | `build.sh` | Builds the app and the DMG |
 | `docs/images/` | The app icon (`icon.svg`) and the diagrams in this README |
-| `skill/gdrive-stream-mount/` | A Claude Code skill: everything learned building ISA Mount and its predecessor, with test scripts (IINA seek test, player simulator, window check) |
+| `skill/isa-mount/` | A Claude Code skill: everything learned building ISA Mount, with test scripts (IINA seek test, player simulator, window check) |
 
 ---
 

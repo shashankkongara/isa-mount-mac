@@ -14,6 +14,8 @@ type fakeLister struct {
 	data  map[string][]*Node
 }
 
+func one(l Lister) map[string]*Backend { return map[string]*Backend{"": {Lister: l}} }
+
 func (f *fakeLister) List(_ context.Context, id string) ([]*Node, error) {
 	f.calls.Add(1)
 	var out []*Node
@@ -30,7 +32,7 @@ func TestTreeVirtualRootWithSeveralMounts(t *testing.T) {
 		"1folder": {{ID: "s1", Name: "Season 1", IsDir: true}},
 		"s1":      {{ID: "e1", Name: "E01.mkv", Size: 5}},
 	}}
-	tr := NewTree(fl, []Mount{
+	tr := NewTree(one(fl), []Mount{
 		{Name: "Movies", ID: "0Adrive", Kind: "shared_drive"},
 		{Name: "Shows/TV", ID: "1folder", Kind: "folder"}, // slash must be made safe
 		{Name: "Movies", ID: "other", Kind: "folder"},     // duplicate name
@@ -72,12 +74,13 @@ func TestLoadConfig(t *testing.T) {
 	cfgPath := filepath.Join(dir, "config.json")
 	os.WriteFile(cfgPath, []byte(`{"client_id":"c","client_secret":"s","token_file":"`+tok+`",
 		"mounts":[{"name":"Movies","id":"0A","kind":"shared_drive"}]}`), 0o600)
-	c, rt, err := loadConfig(cfgPath)
-	if err != nil || rt != "r1" || c.AheadMB != 1024 || c.Workers != 8 || len(c.Mounts) != 1 {
-		t.Fatalf("got %+v %q %v", c, rt, err)
+	c, err := loadConfig(cfgPath)
+	if err != nil || len(c.Accounts) != 1 || c.Accounts[0].refresh != "r1" || c.Accounts[0].CanWrite ||
+		c.AheadMB != 1024 || c.Workers != 8 || len(c.Mounts) != 1 {
+		t.Fatalf("got %+v %v", c, err)
 	}
 	os.WriteFile(tok, []byte(`{}`), 0o600)
-	if _, _, err := loadConfig(cfgPath); err == nil {
+	if _, err := loadConfig(cfgPath); err == nil {
 		t.Fatal("expected error for missing refresh token")
 	}
 }
@@ -87,7 +90,7 @@ func TestTreeSingleMountIsRoot(t *testing.T) {
 		"0Adrive": {{ID: "m1", Name: "Movie.mkv", Size: 100}, {ID: "f1", Name: "Shows", IsDir: true}},
 		"f1":      {{ID: "e1", Name: "E01.mkv", Size: 5}},
 	}}
-	tr := NewTree(fl, []Mount{{Name: "sai_drive", ID: "0Adrive", Kind: "shared_drive"}}, time.Minute)
+	tr := NewTree(one(fl), []Mount{{Name: "sai_drive", ID: "0Adrive", Kind: "shared_drive"}}, time.Minute)
 	if tr.Label() != "sai_drive" {
 		t.Fatalf("label = %q", tr.Label())
 	}
@@ -105,7 +108,7 @@ func TestTreeSingleMountIsRoot(t *testing.T) {
 	if n, err := tr.Lookup("/Shows/E01.mkv"); err != nil || n.ID != "e1" {
 		t.Fatalf("nested lookup: %+v %v", n, err)
 	}
-	several := NewTree(fl, []Mount{{Name: "a", ID: "0Adrive"}, {Name: "b", ID: "f1"}}, time.Minute)
+	several := NewTree(one(fl), []Mount{{Name: "a", ID: "0Adrive"}, {Name: "b", ID: "f1"}}, time.Minute)
 	if several.Label() != "ISA Mount" {
 		t.Fatalf("grouped label = %q", several.Label())
 	}
