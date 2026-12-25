@@ -50,7 +50,6 @@ private struct Themed: ViewModifier {
             .toolbarBackground(p.map { AnyShapeStyle($0.bars.color) } ?? AnyShapeStyle(.bar), for: .windowToolbar)
             .toolbarBackgroundVisibility(p == nil ? .automatic : .visible, for: .windowToolbar)
             .environment(\.palette, p)
-            .accentColor(p?.button.color) // selected rows, where the Mac's accent color is set to Multicolor
             .tint(p?.accent.color)
             .onAppear { themes.applyMode() }
             .onChange(of: themes.mode) { themes.applyMode() }

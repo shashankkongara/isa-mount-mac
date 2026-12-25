@@ -174,6 +174,7 @@ with the user's player and audio route before concluding "it works".
 **Dark themes** (the user asked for several, with colors to change in Settings):
 - A theme is four colors (`Palette`): background, sidebar, bars, accent. Text stays macOS's own, so `Palette.readable` darkens surfaces and lightens the accent until contrast is enough. Add a theme in `Theme.all`; the checks test its contrast and take its picture.
 - Every window, sheet and the menu bar panel needs `.themed()` at its root: sheets don't get the environment of the window. Backgrounds go through `.surface(…)`, highlights through `.tint`, never `Color.accentColor`.
+- Sidebar icons take their color from `.listItemTint` on macOS 27 (`.tint` is ignored there). The selected row of a `List` or `Table` always has the Mac's own accent color; `.tint` and `.accentColor` don't change it.
 - `palette` is nil when the app is light or the Mac look is chosen; then nothing is painted and macOS draws its own.
 
 **Settings page** (the user noticed each of these at once, so look at the pictures before saying it's done):
