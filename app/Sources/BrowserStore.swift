@@ -94,6 +94,7 @@ final class BrowserStore: ObservableObject {
     private var undoStack: [UndoOp] = []
     private var loadID = 0
     private var selectAfterLoad: String?
+    private var loadProblem: String? // what the last load said, if it failed
     private var refreshTask: Task<Void, Never>?
     private var rootIDs: [String: String] = [:] // account id -> My Drive's real folder ID
     private var cache: [BrowserLocation: [DriveFile]] = [:]
@@ -301,6 +302,7 @@ final class BrowserStore: ObservableObject {
         if record, location.place != .settings || !back.isEmpty { back.append(location); forward = [] }
         location = loc
         selection = []
+        if messageIsError { message = nil }
         if !query.isEmpty { query = "" }
         updateHistoryFlags()
         load()
@@ -376,7 +378,13 @@ final class BrowserStore: ObservableObject {
 
     func load(force: Bool = false) {
         guard location.place != .settings else { items = []; rows = []; return }
-        guard let api else { items = []; rows = []; say("Sign in to see this.", error: true); return }
+        guard let api else {
+            items = []
+            rows = []
+            loadProblem = "Sign in to see this."
+            say(loadProblem!, error: true)
+            return
+        }
         loadID += 1
         let mine = loadID
         let loc = location
@@ -410,10 +418,12 @@ final class BrowserStore: ObservableObject {
                 loading = false
                 if let id = selectAfterLoad, got.contains(where: { $0.id == id }) { selection = [id] }
                 selectAfterLoad = nil
-                if messageIsError { message = nil }
+                if message == loadProblem { message = nil } // other errors stay: a reload doesn't undo them
+                loadProblem = nil
             } catch {
                 guard mine == loadID else { return }
                 loading = false
+                loadProblem = error.localizedDescription
                 say(error.localizedDescription, error: true)
             }
         }
@@ -421,6 +431,7 @@ final class BrowserStore: ObservableObject {
 
     /// The Refresh button: reload this folder from Drive and make Finder's copy fresh too.
     func refresh() {
+        if messageIsError { message = nil }
         cache = [:]
         app?.refreshDrive()
         load(force: true)
@@ -455,6 +466,7 @@ final class BrowserStore: ObservableObject {
     func searchEverywhere() {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty, location.place != .settings else { return }
+        if messageIsError { message = nil }
         var loc = location
         loc.search = q
         if loc != location {

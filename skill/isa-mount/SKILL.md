@@ -44,7 +44,7 @@ anything: most "obvious" fixes were tried and failed for the reasons below.
 | `app/tools/makeicon.swift` | Renders `docs/images/icon.svg` → iconset (NSImage reads SVG on macOS 14+) |
 | `engine/` | Go engine: `engine.go` (blocks/streams/scheduler/cache), `drive.go` (incl. Mkdir/Move/Trash/Upload), `tree.go` (per-account nodes, writes, Refresh/epoch), `fs.go`, `unzip.go`, `control.go` (HTTP on 5574), `accounts.go`, `config.go`, `main.go` (start, mount, stop); tests `*_test.go` (`-tags nofuse`), `sim_test.go` (streaming simulator), `e2e_test.go` (really mounted), `cloud_test.go` (stand-in for Google Drive) |
 | `app/checks/main.swift`, `try.sh` | Checks of the app's own logic against the stand-in, with pictures of its windows; `try.sh` installs the app, so it's for a Mac without ISA Mount |
-| `.github/workflows/check.yml` | All tests, on ubuntu, macos-15 and macos-26 with FUSE-T, for every pull request |
+| `.github/workflows/check.yml` | All tests, on ubuntu and on Macs with Apple silicon and Intel (FUSE-T), for every pull request |
 | `build.sh` | Go engine + swiftc app + icon + ad-hoc codesign + DMG → `build/ISAMount.noindex/ISA Mount.app`, `build/ISA Mount.dmg` |
 | `docs/images/*.svg` | README diagrams and the icon source |
 

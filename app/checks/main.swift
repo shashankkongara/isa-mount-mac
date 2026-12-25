@@ -111,7 +111,8 @@ func run() async {
     expect(await until { store.undoLabel == "Move" }, "and that can be undone")
     await trouble("/files/film5", 403, 1)
     store.undo()
-    expect(await until { store.messageIsError }, "an undo that fails says so: \(store.message ?? "-")")
+    expect(await until { store.messageIsError && !store.loading } && store.message != nil,
+           "an undo that fails says so, also after the reload: \(store.message ?? "-")")
     expect(store.undoLabel == "Move", "and can be tried again")
     store.undo()
     expect(await eventually(["films"]) { try await api.file("film5").parents }, "which puts the film back")
@@ -184,7 +185,9 @@ func run() async {
 }
 
 // The stores use AppKit and the main thread, so there has to be an app around them.
-let app = NSApplication.shared
-app.setActivationPolicy(.accessory)
-Task { @MainActor in await run() }
-app.run()
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    Task { await run() }
+    app.run()
+}
