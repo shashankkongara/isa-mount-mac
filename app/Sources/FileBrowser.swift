@@ -23,6 +23,22 @@ struct Shell: View {
     }
 }
 
+/// A picked item, with its account when the name alone doesn't tell.
+struct MountLabel: View {
+    let mount: MountItem
+    let owner: String?
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(mount.name).lineLimit(1)
+                if let owner {
+                    Text(owner).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+            }
+        } icon: { Image(systemName: mount.symbol) }
+    }
+}
+
 struct Sidebar: View {
     @EnvironmentObject var state: AppState
     @EnvironmentObject var store: BrowserStore
@@ -31,7 +47,7 @@ struct Sidebar: View {
         List(selection: Binding<Place?>(get: { store.location.place }, set: { if let p = $0 { store.go(p) } })) {
             Section("Drives") {
                 ForEach(store.mounts) { m in
-                    Label(m.name, systemImage: m.symbol)
+                    MountLabel(mount: m, owner: state.owner(m))
                         .tag(Place.folder(m.id))
                         .dropDestination(for: String.self) { ids, _ in
                             store.move(ids: ids, into: m)
@@ -59,7 +75,7 @@ struct Sidebar: View {
                 Divider()
                 HStack(spacing: 6) {
                     Circle().fill(state.mounted ? .green : .orange).frame(width: 8, height: 8)
-                    Text(state.busy ?? (state.mounted ? "Mounted" : "Not mounted")).font(.callout)
+                    Text(state.stateText).font(.callout)
                     Spacer()
                     if state.speedMBs >= 0.5 {
                         Text(String(format: "%.0f MB/s", state.speedMBs)).font(.caption).monospacedDigit()

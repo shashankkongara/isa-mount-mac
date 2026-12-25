@@ -162,6 +162,12 @@ final class AppState: ObservableObject {
         config.mounts.filter { ($0.account ?? accounts.first?.id) == a.id }
     }
 
+    /// Whose item this is, when another one has the same name (every account has a My Drive).
+    func owner(_ m: MountItem) -> String? {
+        guard config.mounts.contains(where: { $0.id != m.id && $0.name == m.name }) else { return nil }
+        return account(id: m.account)?.email
+    }
+
     /// The engine's last word on this account: nil when fine (or not running).
     func problem(_ a: Account) -> String? {
         if Store.loadRefreshToken(from: a.tokenURL) == nil { return "Sign-in missing" }

@@ -48,7 +48,7 @@ struct Banner: View {
             if let dismiss { Button(action, action: dismiss).controlSize(.small) }
         }
         .padding(10)
-        .background(color.opacity(0.12))
+        .background(color.opacity(0.12), ignoresSafeAreaEdges: []) // not behind the title bar
     }
 }
 
@@ -190,7 +190,7 @@ struct ManageView: View {
                         .textFieldStyle(.roundedBorder)
                         .onSubmit(addLink)
                     if state.accounts.count > 1 {
-                        Picker("", selection: $m.linkAccount) {
+                        Picker("", selection: Binding(get: { linkAccount?.id ?? "" }, set: { m.linkAccount = $0 })) {
                             ForEach(state.accounts) { Text($0.email).tag($0.id) }
                         }
                         .labelsHidden().frame(maxWidth: 170)
@@ -220,7 +220,7 @@ struct ManageView: View {
                     Text("Automatic (25% of free space)").tag(0)
                     ForEach([20, 50, 100, 150], id: \.self) { Text("\($0) GB").tag($0) }
                 }
-                Text("Only the parts you watch are stored. The cache is cleared every time the Mac restarts.")
+                Text("Only the parts you watch are stored. The cache is cleared every time the drive restarts.")
                     .font(.caption).foregroundStyle(.secondary)
                 Picker("Play videos with", selection: $browser.playerPath) {
                     Text("The Mac's default app").tag("")
@@ -312,9 +312,11 @@ struct ManageView: View {
         return "\(item.kindLabel) · \(a.email)"
     }
 
+    private var linkAccount: Account? { state.accounts.first { $0.id == m.linkAccount } ?? state.accounts.first }
+
     private func addLink() {
         let l = m.link
-        guard let a = state.account(id: m.linkAccount.isEmpty ? nil : m.linkAccount) else { return }
+        guard let a = linkAccount else { return }
         m.adding = true
         Task {
             await state.addLink(l, account: a)

@@ -54,8 +54,9 @@ struct MenuPanel: View {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(state.config.mounts) { m in
                         Button { state.openInFinder(m) } label: {
-                            Label(m.name, systemImage: m.symbol)
-                                .frame(maxWidth: .infinity, alignment: .leading).lineLimit(1)
+                            MountLabel(mount: m, owner: state.owner(m))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).padding(.vertical, 2).disabled(!state.mounted)
                     }
