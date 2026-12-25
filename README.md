@@ -129,8 +129,8 @@ The ISA Mount window is a file browser for your drives, so you don't need Finder
 | **Details** | ⌘I shows a preview, size, dates, resolution and length, with **Play**. |
 | **Play** | Double-click. Right-click → **Open With** for another player, or set **Play videos with** in Settings. |
 | **Organise** | Rename (⇧⌘R, or several at once with find and replace), **New Folder** (⇧⌘N), drag onto a folder, the path bar or the sidebar to move, **Move to…** (⇧⌘M), Cut / Move Files Here (⇧⌘X / ⇧⌘V), Duplicate, Star, Copy Link, Open in Google Drive, Show in Finder. |
-| **Trash** | ⌘⌫ moves to Google Drive's trash; **⌘Z** undoes the last rename, move, trash or new folder. **Put Back** in the Trash view restores. Nothing is ever deleted permanently. |
-| **Upload** | Drag files from Finder into the window. |
+| **Trash** | ⌘⌫ moves to Google Drive's trash; **⌘Z** undoes the last rename, move, trash or new folder, also when you've gone to another folder or account since. **Put Back** in the Trash view restores. Nothing is ever deleted permanently. |
+| **Upload** | Drag files or whole folders from Finder into the window. Three files go up at a time, a banner shows how far they are, and **Stop** ends them. After a dropped connection an upload carries on where it was; one that failed can be tried again. Uploads run in the app, so quitting asks first. |
 | **Unzip** | Right-click a `.zip` → **Unzip to Folder**. See below. |
 
 ### Organising in Finder
@@ -152,6 +152,7 @@ bar menu) shows percent, speed and time left; **Stop** ends it and keeps what's 
   straight into an upload. Speed is set by your upload speed (about 40 MB/s on a fast line,
   so 100 GB takes around 45 minutes). Google allows about 750 GB of uploads per day.
 - It keeps going when you close the window or quit the app, but stops if the drive restarts.
+  (The app doesn't restart the drive by itself while a zip is being unpacked.)
 - `__MACOSX` and `.DS_Store` clutter is skipped. Password-protected files are skipped and listed.
 
 ### Several Google accounts
@@ -181,13 +182,12 @@ The panel shows:
 | Setting | What it does |
 |---|---|
 | **Google accounts** | Add, sign in again, or remove accounts. |
-| **In Finder** | Your mounted items. **−** removes one; the folder icon opens it. Add more with **Choose from Google Drive…** or a pasted link. Changes apply right away. |
-| **Cache size** | *Automatic* (25% of free space, 20–150 GB) or a fixed size. Only watched parts are stored, and **the cache is wiped at every restart**. |
+| **In Finder** | Your mounted items, with a note when one can't be opened any more. **−** removes one; the folder icon opens it. Add more with **Choose from Google Drive…** or a pasted link. Changes apply right away, or, while a file is open or a zip is being unpacked, as soon as that ends. |
+| **Cache size** | *Automatic* (25% of free space, 20–150 GB) or a fixed size. Only watched parts are stored, the last 5 GB of your disk are left alone, and **the cache is wiped at every restart**. |
 | **Play videos with** | The player the browser opens videos in. |
 | **Open ISA Mount at login** | Shows the menu bar icon after login. (The drive mounts either way.) |
 | **Optimize IINA for streaming** | Turns off three IINA features that read dozens of files at once on a network drive ([why](#why-optimize-iina)). |
 | **Advanced** | Use **your own Google client ID** instead of the built-in one, restart the engine, open the log. |
-| **Sign out** | Unmounts everything and forgets your Google login. |
 
 ---
 
@@ -259,8 +259,8 @@ sequenceDiagram
 ```
 
 The engine uses the refresh token to get fresh 1-hour access tokens by itself. If Google ever
-revokes the login, the engine's log says so, and the menu bar icon shows **!** with a
-**Sign in again** button.
+revokes the login, the menu bar icon shows **!** with a **Sign in again** button. Your other
+accounts keep working.
 
 ### Starting and stopping the engine
 
@@ -269,9 +269,23 @@ helpers:
 
 - **When you change something** (add or remove a drive, change cache size, sign in), the app
   rewrites `config.json` and the agent file, then restarts the engine so it mounts the new set.
-- **At login**, launchd starts the engine by itself. If it ever crashes, launchd restarts it.
+  If a file on the drive is open or a zip is being unpacked, it waits for that to end first and
+  says so; **Restart now** doesn't wait.
+- **At login**, launchd starts the engine by itself, and it waits for the network. If it ever
+  crashes, launchd restarts it.
 - **When you quit the app**, the engine keeps running and the drive stays mounted.
-- **Sign out** removes the agent and unmounts.
+- **After an update**, the app notices that the older engine is still running and restarts it.
+- **Removing the last item or account** unmounts the drive and removes the agent.
+
+The app and the engine talk over `127.0.0.1:5574`, which only programs on your Mac can use, not
+web pages:
+
+| Address | What it does |
+|---|---|
+| `GET /status` | Version, state (`starting`, `waiting` for Google, `mounted`, `sign_in` needed), open files, speed, cache, accounts, the last problem |
+| `GET /locate?account=…&ids=…` | Where a Drive file is under `~/ISA Mount` |
+| `GET /jobs` | Unzips |
+| `POST /refresh`, `/unzip`, `/jobs/cancel` | Changes; they need the header `X-ISA-Mount: 1` |
 
 ### Where ISA Mount keeps things
 
@@ -300,7 +314,7 @@ flowchart TD
     F --> C{That 4 MB block<br/>already on disk?}
     C -- yes --> R[Read from cache<br/>reply instantly]
     C -- no --> U[Download that block<br/>URGENT: jumps the queue]
-    U --> W[Save to cache] --> R
+    U --> W["Reply as soon as those 32 KB are there<br/>the rest of the block follows"]
     F --> S{Part of a steady<br/>forward stream?}
     S -- "no: a one-off peek" --> X[Nothing extra<br/>no read-ahead]
     S -- "yes: you're watching" --> A[Read-ahead:<br/>queue blocks in front of you,<br/>window grows to 1 GB]
@@ -319,15 +333,19 @@ flowchart TD
    - A **peek** (an isolated read) gets **only the 4 MB block it touched**.
    - A **stream** gets **read-ahead**: the blocks in front of you are downloaded before the
      player asks. The window grows as the stream keeps going, up to **1 GB ahead**.
-3. **Priorities.** Blocks the player is *waiting for right now* are **urgent** and go first.
-   Read-ahead comes next, nearest block first. A queued read-ahead block is promoted to urgent
-   the moment it's needed.
-4. **8 parallel connections.** Google's speed per connection varies a lot: most give
+3. **Priorities.** Blocks the player is *waiting for right now* are **urgent** and go first; a few
+   connections do nothing else, so they never wait for a slot. Read-ahead comes next, nearest
+   block first. A queued read-ahead block is promoted to urgent the moment it's needed.
+4. **No waiting for whole blocks.** A read is answered as soon as its own bytes have arrived.
+   On a slow line that is the difference between one second and several.
+5. **8 parallel connections.** Google's speed per connection varies a lot: most give
    12–33 MB/s, some only about 1 MB/s. Several connections at once (HTTP/1.1, one per download)
-   average that out. HTTP/2 would squeeze them all into one connection.
-5. **Slow connections get replaced.** If a download runs at under a quarter of the usual speed
-   after 2 seconds, it's dropped and retried on a fresh connection, which usually reaches a
-   faster Google server.
+   average that out. HTTP/2 would squeeze them all into one connection. On a slow line fewer run
+   at once, so the block you need next gets most of it.
+6. **Slow connections get replaced.** The engine knows how fast your connections usually are.
+   One that runs at under a quarter of that is noticed after 0.6 seconds of data and carries on
+   from where it was on a fresh connection, which usually reaches a faster Google server. If the
+   player is already waiting for the block, a second connection races the first one instead.
 
 ### When you jump to a new spot
 
@@ -340,7 +358,7 @@ sequenceDiagram
     You->>Player: drag to 1:20:00
     Player->>Engine: read at 61 GB (not cached)
     Engine->>Google: URGENT block @ 61 GB
-    Google-->>Engine: 4 MB
+    Google-->>Engine: the first bytes of it
     Engine-->>Player: data → playing again (~2–4 s)
     loop as playback continues
         Player->>Engine: next reads, moving forward
@@ -379,7 +397,8 @@ You can turn them back on in IINA's settings any time.
 
 - Downloaded pieces live in `~/Library/Caches/ISA Mount/blocks`, and the **engine deletes them
   every time it starts**: after every restart, and when you click *Restart* or change drives.
-- If the cache goes over its size limit, the least recently watched closed videos are removed.
+- If the cache goes over its size limit, or the disk gets full, the parts you watched longest ago
+  are removed, also from a video that is still open.
 - Your logins are in `token-<account>.json`, readable only by your user account. Without full
   access the drive is read-only; with it, ISA Mount only changes files when you rename, move,
   trash, upload or unzip.
@@ -390,7 +409,7 @@ You can turn them back on in IINA's settings any time.
 
 Requirements: macOS 15+, **Xcode Command Line Tools** (`xcode-select --install`; full Xcode is
 *not* needed), and **FUSE-T** installed (for its headers). Go is downloaded automatically if it's
-missing.
+missing or too old.
 
 ```bash
 git clone https://github.com/shashankkongara/isa-mount-mac.git
@@ -412,7 +431,18 @@ This produces `build/ISAMount.noindex/ISA Mount.app` and `build/ISA Mount.dmg`.
   [Google Cloud Console](https://console.cloud.google.com) create a project, enable the
   **Google Drive API**, set up the **Google Auth Platform** (Audience: External; publish it, or
   add yourself as a test user), then **Clients → Create client → Desktop app**.
-- **Engine tests** run on any OS: `cd engine && go test -tags nofuse ./...`
+
+### Tests
+
+GitHub runs all of these for every pull request (`.github/workflows/check.yml`). None of them
+needs a Google account: they use a small stand-in for Google Drive.
+
+| What | How |
+|---|---|
+| **The engine**, on any OS | `cd engine && go test -race -tags nofuse -skip TestSimulated .` |
+| **Streaming**: a player watches, seeks and pauses on four kinds of internet line, in simulated time. It reports how long starts and seeks take and how much it buffers, and fails when that gets worse. | `cd engine && go test -v -tags nofuse -run TestSimulated .` |
+| **A drive that is really mounted**, on macOS with FUSE-T or Linux with `libfuse-dev` | `cd engine && go test -v -run 'TestMountedDrive\|TestEngineWaitsForSignIn' .` |
+| **The app**: installs it with two pretend accounts, checks opening, undo, uploads and changes while a film is open, and takes pictures of its windows. Only for a Mac without ISA Mount, such as GitHub's. | `bash app/checks/try.sh` |
 
 ## 7. Troubleshooting
 
@@ -421,7 +451,10 @@ This produces `build/ISAMount.noindex/ISA Mount.app` and `build/ISA Mount.dmg`.
 | "ISA Mount can't be opened" | Right-click → **Open → Open**, or **System Settings → Privacy & Security → Open Anyway**. |
 | Orange banner "Move ISA Mount to Applications" | Drag it into Applications and open it from there. |
 | Icon shows **!** | Menu bar → **Sign in again…** |
+| "Waiting for Google Drive…" | The Mac is offline or Google can't be reached. The drive appears by itself once it can. |
 | Folder empty or not mounted | Menu bar → **Restart**. Then **Show log** and look at the last lines. |
+| An item is missing in Finder | **Accounts & Settings** says why next to it: it was deleted on Drive, for example, or isn't shared with that account any more. |
+| "Your changes are saved. The drive picks them up when it's free" | A file is open or a zip is being unpacked. Close it, or click **Restart now**. |
 | "Google hasn't verified this app" | Expected: **Advanced → Go to GDriveMount → Allow**. |
 | A video buffers | Click **Optimize IINA**; in Movist turn off seek-bar thumbnails; check nothing else is using your bandwidth. |
 
@@ -429,9 +462,11 @@ This produces `build/ISAMount.noindex/ISA Mount.app` and `build/ISA Mount.dmg`.
 
 | Path | What |
 |---|---|
-| `app/Sources/` | The SwiftUI app. `ISAMountApp.swift` (scenes), `AppState.swift` (state and actions), `GoogleAuth.swift` (sign-in), `DriveAPI.swift` / `DriveFiles.swift` (Drive API), `Engine.swift` (launchd agent, status, refresh, unzip jobs, FUSE-T), `FileBrowser.swift` + `BrowserStore.swift` (the file browser), `MainWindow.swift` / `Browser.swift` / `MenuPanel.swift` (setup, settings, menu bar), `LegacyNames.swift` (moves an older install's files over) |
+| `app/Sources/` | The SwiftUI app. `ISAMountApp.swift` (scenes), `AppState.swift` (state and actions), `GoogleAuth.swift` (sign-in), `DriveAPI.swift` / `DriveFiles.swift` (Drive API), `Engine.swift` (launchd agent, status, refresh, unzip jobs, FUSE-T), `FileBrowser.swift` + `BrowserStore.swift` (the file browser), `Uploads.swift` (the upload queue), `MainWindow.swift` / `Browser.swift` / `MenuPanel.swift` (setup, settings, menu bar), `LegacyNames.swift` (moves an older install's files over) |
 | `app/Info.plist`, `app/tools/makeicon.swift` | App metadata; `makeicon.swift` renders `docs/images/icon.svg` (the one source of the app icon) at build time |
-| `engine/` | The streaming engine (Go). `engine.go` (blocks, streams, scheduler), `drive.go` (Google API), `tree.go` (folders, rename/move/trash), `fs.go` (FUSE), `unzip.go` (unzip on Drive), `accounts.go`, `config.go`, `main.go` (incl. `/status`, `/refresh`, `/unzip`, `/jobs` on 127.0.0.1:5574) |
+| `app/checks/` | The app's checks and `try.sh`, which runs them on a spare Mac |
+| `engine/` | The streaming engine (Go). `engine.go` (blocks, streams, scheduler, cache), `drive.go` (Google API), `tree.go` (folders, rename/move/trash), `fs.go` (FUSE), `unzip.go` (unzip on Drive), `control.go` (`/status` and the other addresses on 127.0.0.1:5574), `accounts.go`, `config.go`, `main.go` (starting, mounting, stopping). Tests: `sim_test.go` (the streaming simulator), `e2e_test.go` (a mounted drive), `cloud_test.go` (the stand-in for Google Drive) |
+| `.github/workflows/check.yml` | Runs all the tests on Linux and on a Mac for every pull request |
 | `build.sh` | Builds the app and the DMG |
 | `docs/images/` | The app icon (`icon.svg`) and the diagrams in this README |
 | `skill/isa-mount/` | A Claude Code skill: everything learned building ISA Mount, with test scripts (IINA seek test, player simulator, window check) |
