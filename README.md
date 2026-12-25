@@ -158,8 +158,9 @@ bar menu) shows percent, speed and time left; **Stop** ends it and keeps what's 
 ### Several Google accounts
 
 **Accounts & Settings → Add another Google account**. Each account's drives can be browsed and
-added separately; its ⋯ menu has **Sign in again…** and **Remove account…**. Moving files between
-two accounts isn't possible (Google doesn't allow it).
+added separately; its ⋯ menu has **Sign in again…** and **Remove account…**. When two items have
+the same name, the app shows the account below it, and Finder calls the second one
+*My Drive (2)*. Moving files between two accounts isn't possible (Google doesn't allow it).
 
 ### Menu bar icon
 
