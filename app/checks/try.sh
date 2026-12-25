@@ -20,7 +20,7 @@ cp -R "$ROOT/app" "$ROOT/engine" "$ROOT/docs" "$ROOT/build.sh" "$WORK/"
 rm -f "$WORK/app/Sources/Secrets.swift"
 sed -i '' "s#\"https://www.googleapis.com\"#\"http://$STAND_IN\"#; s#\"https://oauth2.googleapis.com/token\"#\"http://$STAND_IN/token\"#" \
   "$WORK/app/Sources/Config.swift" "$WORK/engine/drive.go"
-[ "$(cat "$WORK/app/Sources/Config.swift" "$WORK/engine/drive.go" | grep -c "$STAND_IN")" = 4 ]
+if grep -n '= "https://.*googleapis.com' "$WORK/app/Sources/Config.swift" "$WORK/engine/drive.go"; then exit 1; fi
 
 echo "==> Build"
 (cd "$WORK/engine" && go test -c -tags nofuse -o "$WORK/stand-in" .)
