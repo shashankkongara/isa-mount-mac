@@ -121,7 +121,6 @@ struct BrowserSheet: View {
                         }
                         ForEach(results) { row($0) }
                     } else if m.path.isEmpty {
-                        heading("My Drive")
                         row(myDrive)
                         heading("Shared drives")
                         if m.sharedDrives.isEmpty && !m.loading { Text("None").foregroundStyle(.secondary) }

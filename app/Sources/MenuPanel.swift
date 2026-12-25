@@ -114,6 +114,7 @@ struct MenuPanel: View {
                 Button("Quit") { NSApp.terminate(nil) }.controlSize(.small)
             }
         }
+        .labelStyle(Aligned())
         .padding(14)
         .frame(width: 320)
         .surface(.background)
@@ -128,6 +129,16 @@ struct MenuPanel: View {
         case 0: return "~/ISA Mount"
         case 1: return state.accounts[0].email
         default: return "\(state.accounts.count) Google accounts"
+        }
+    }
+}
+
+/// The symbols differ in width; this keeps the text after them in one line.
+private struct Aligned: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            configuration.icon.frame(width: 20)
+            configuration.title
         }
     }
 }
