@@ -1,4 +1,4 @@
-//go:build linux && !nofuse
+//go:build !nofuse
 
 package main
 
@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -171,7 +172,8 @@ type mac struct {
 
 func startEngine(t *testing.T, c *cloud, accounts []map[string]any, mounts []map[string]any) *mac {
 	t.Helper()
-	if _, err := os.Stat("/dev/fuse"); err != nil {
+	driver := map[string]string{"linux": "/dev/fuse", "darwin": "/usr/local/lib/libfuse-t.dylib"}[runtime.GOOS]
+	if _, err := os.Stat(driver); err != nil {
 		t.Skip("no FUSE here")
 	}
 	srv := httptest.NewServer(c)
@@ -210,7 +212,11 @@ func startEngine(t *testing.T, c *cloud, accounts []map[string]any, mounts []map
 			t.Error("the engine did not stop when asked to")
 			m.cmd.Process.Kill()
 			<-m.exited
-			exec.Command("fusermount", "-uz", m.mnt).Run()
+			if runtime.GOOS == "darwin" {
+				exec.Command("/sbin/umount", "-f", m.mnt).Run()
+			} else {
+				exec.Command("fusermount", "-uz", m.mnt).Run()
+			}
 		}
 		if t.Failed() {
 			t.Logf("engine log:\n%s", m.log.String())

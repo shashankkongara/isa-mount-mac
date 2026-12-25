@@ -19,8 +19,8 @@ jobs:
       run:
         working-directory: engine
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: engine/go.mod
           cache-dependency-path: engine/go.sum
@@ -45,14 +45,23 @@ jobs:
       ISAMOUNT_CLIENT_ID: check.apps.googleusercontent.com
       ISAMOUNT_CLIENT_SECRET: check
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: engine/go.mod
           cache-dependency-path: engine/go.sum
       - run: brew install --cask macos-fuse-t/homebrew-cask/fuse-t
-      - run: ./build.sh
+      - name: Build it the way the README says, on a Mac without Go
+        run: PATH=/usr/bin:/bin:/usr/sbin:/sbin bash build.sh
       - name: The engine starts
         run: |
           "build/ISAMount.noindex/ISA Mount.app/Contents/Helpers/ISA Mount Engine" -version
           codesign --verify --deep --strict "build/ISAMount.noindex/ISA Mount.app"
+      - name: A drive that is really mounted with FUSE-T, on a stand-in for Google Drive
+        working-directory: engine
+        run: go test -v -run 'TestMountedDrive|TestEngineWaitsForSignIn' .
+      - name: Who signed FUSE-T
+        if: always()
+        run: |
+          pkg="$(find "$(brew --cache)" -name '*fuse-t*.pkg' | head -1)"
+          pkgutil --check-signature "$pkg"
