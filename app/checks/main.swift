@@ -25,14 +25,19 @@ func eventually<T: Equatable>(_ wanted: T, within seconds: Double = 15, _ look: 
     await until(seconds) { (try? await look()) == wanted }
 }
 
-/// Saves a view the way it looks on screen, into the folder in PICTURES.
+final class PictureWindow: NSWindow {
+    override var canBecomeKey: Bool { true } // or everything in one without a title bar looks inactive
+}
+
+/// Saves a view the way it looks on screen, into the folder in PICTURES. Without a
+/// title bar it can be taller than the screen.
 @MainActor
-func picture(_ name: String, _ view: some View, width: CGFloat, height: CGFloat? = nil) async {
+func picture(_ name: String, _ view: some View, width: CGFloat, height: CGFloat? = nil, titleBar: Bool = true) async {
     guard let dir = ProcessInfo.processInfo.environment["PICTURES"] else { return }
     let host = NSHostingView(rootView: view)
-    let window = NSWindow(contentRect: NSRect(x: 60, y: 60, width: width, height: height ?? host.fittingSize.height),
-                          styleMask: height == nil ? [.borderless] : [.titled, .closable, .resizable, .fullSizeContentView],
-                          backing: .buffered, defer: false)
+    let window = PictureWindow(contentRect: NSRect(x: 60, y: 60, width: width, height: height ?? host.fittingSize.height),
+                               styleMask: height == nil || !titleBar ? [.borderless] : [.titled, .closable, .resizable, .fullSizeContentView],
+                               backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentView = host
     NSApp.activate(ignoringOtherApps: true)
@@ -112,6 +117,7 @@ func run() async {
     expect(themes.colors(of: themes.theme) == themes.theme.colors && !themes.isChanged(themes.theme), "Reset brings the theme's own colors back")
     looks.removePersistentDomain(forName: "isa-mount-checks")
     store.selection = ["film3"]
+    let rows = store.rows
     for t in Theme.all {
         Themes.shared.choose(t, whileLight: true)
         await picture("dark \(t.id)", shell, width: 1120, height: 560)
@@ -119,11 +125,22 @@ func run() async {
     Themes.shared.choose(Theme.all[0])
     store.go(.settings)
     await picture("dark settings", shell, width: 1120, height: 700)
-    let appearance = Form { AppearanceSection() }.formStyle(.grouped).surface(.background).themed()
-    await picture("dark appearance", appearance, width: 800, height: 480)
-    Themes.shared.mode = .light
-    await picture("light appearance", appearance, width: 800, height: 480)
-    Themes.shared.mode = .dark
+    // At the smallest window size, where a long line has the least room.
+    for look in [Themes.Mode.light, .dark] {
+        Themes.shared.mode = look
+        await picture("\(look) small window", shell, width: 900, height: 560)
+        for open in [false, true] {
+            let model = ManageModel()
+            (model.showTip, model.showAdvanced) = (open, open)
+            await picture("\(look) settings \(open ? "open" : "closed")", ManageView(model: model).themed().environmentObject(state).environmentObject(store),
+                          width: 680, height: 1250, titleBar: false)
+        }
+        await picture("\(look) step 1", FuseStep().environmentObject(state).surface(.background).themed(), width: 900, height: 560)
+        await picture("\(look) step 2", SignInStep().environmentObject(state).surface(.background).themed(), width: 900, height: 560)
+        await picture("\(look) browse", BrowserSheet(account: anna).environmentObject(state), width: 560)
+        await picture("\(look) rename", PromptSheet(prompt: .rename(rows[0])).environmentObject(state).environmentObject(store), width: 440)
+        await picture("\(look) rename many", PromptSheet(prompt: .batchRename(rows)).environmentObject(state).environmentObject(store), width: 440)
+    }
     await picture("dark menu", MenuPanel().environmentObject(state).environmentObject(store), width: 320)
     store.goBack()
     expect(await until { store.rows.count == 8 && !store.loading }, "back in Films")

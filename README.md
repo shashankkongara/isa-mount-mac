@@ -99,8 +99,8 @@ your Mac password. The page moves on by itself when it's done.
 - **One item added:** your home folder shows it under the item's own name (for example a shared
   drive called *Movies* appears as **Movies**), with its files directly inside.
 - **Several items:** they're grouped in one **ISA Mount** folder, one subfolder per item.
-- **Keep it in the sidebar:** click **Open in Finder** in the app, then drag the folder from your
-  home folder into Finder's sidebar (Favorites). macOS doesn't let apps add sidebar items
+- **Keep it in the sidebar:** in Finder, press ⇧⌘H to open your home folder, then drag
+  **ISA Mount** (or your one drive's name) into Finder's sidebar (Favorites). macOS doesn't let apps add sidebar items
   themselves, so this one-time drag is up to you.
 - ISA Mount doesn't add a "fuse-t"/"localhost" server entry under Locations.
 
@@ -183,7 +183,7 @@ The panel shows:
 | Setting | What it does |
 |---|---|
 | **Google accounts** | Add, sign in again, or remove accounts. |
-| **In Finder** | Your mounted items, with a note when one can't be opened any more. **−** removes one; the folder icon opens it. Add more with **Choose from Google Drive…** or a pasted link. Changes apply right away, or, while a file is open or a zip is being unpacked, as soon as that ends. |
+| **In Finder** | Your mounted items, with a note when one can't be opened any more. **−** removes one; the folder icon opens it. Add more with **Browse…** next to an account, or a pasted link. Changes apply right away, or, while a file is open or a zip is being unpacked, as soon as that ends. |
 | **Appearance** | *Like the Mac*, *Light* or *Dark*, and the [dark theme](#dark-themes). |
 | **Cache size** | *Automatic* (25% of free space, 20–150 GB) or a fixed size. Only watched parts are stored, the last 5 GB of your disk are left alone, and **the cache is wiped at every restart**. |
 | **Play videos with** | The player the browser opens videos in. |

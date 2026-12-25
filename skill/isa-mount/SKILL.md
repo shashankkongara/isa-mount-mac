@@ -176,6 +176,12 @@ with the user's player and audio route before concluding "it works".
 - Every window, sheet and the menu bar panel needs `.themed()` at its root: sheets don't get the environment of the window. Backgrounds go through `.surface(…)`, highlights through `.tint`, never `Color.accentColor`.
 - `palette` is nil when the app is light or the Mac look is chosen; then nothing is painted and macOS draws its own.
 
+**Settings page** (the user noticed each of these at once, so look at the pictures before saying it's done):
+- A `TextField`'s title inside a grouped `Form` becomes a label in front of the box and wraps. Use `prompt:` and `.labelsHidden()`.
+- Several views in a section's footer end up side by side, squeezed and right-aligned. Use one `VStack` over the full width.
+- No text that wraps for lack of room: shorten it, or put it behind a line that opens when clicked, like the sidebar tip.
+- The checks take pictures of every sheet and of the settings at the smallest window size, light and dark.
+
 **Icon:** `docs/images/icon.svg` is the single source (deep violet→magenta squircle, white cloud, cyan→violet play button, speed lines). `makeicon.swift` renders it; preview SVGs in the container with Playwright.
 
 ## Working with the user's Mac from a cloud session

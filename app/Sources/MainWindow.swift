@@ -124,6 +124,7 @@ final class ManageModel: ObservableObject {
     @Published var link = ""
     @Published var adding = false
     @Published var showAdvanced = false
+    @Published var showTip = false
     @Published var customID = ""
     @Published var customSecret = ""
 }
@@ -131,7 +132,11 @@ final class ManageModel: ObservableObject {
 struct ManageView: View {
     @EnvironmentObject var state: AppState
     @EnvironmentObject var browser: BrowserStore
-    @StateObject private var m = ManageModel()
+    @StateObject private var m: ManageModel
+
+    init(model: @autoclosure @escaping () -> ManageModel = ManageModel()) {
+        _m = StateObject(wrappedValue: model())
+    }
 
     var body: some View {
         Form {
@@ -156,8 +161,9 @@ struct ManageView: View {
             } header: {
                 Text("Google accounts")
             } footer: {
-                Text("Accounts marked “Can organise files” let you rename, move, make folders and delete in Finder. Deleted items go to Drive's trash.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Text("“Can organise files” lets Finder rename, move and delete. Deleted items go to Drive's trash.")
+                    .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 4)
             }
 
@@ -169,6 +175,13 @@ struct ManageView: View {
                             .foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 6)
+                } else {
+                    HStack {
+                        Circle().fill(state.mounted ? .green : .secondary).frame(width: 8, height: 8).frame(width: 22)
+                        Text(state.mounted ? "Mounted at ~/ISA Mount" : (state.busy ?? "Not mounted"))
+                        Spacer()
+                        Button("Open in Finder") { state.openInFinder() }.disabled(!state.mounted)
+                    }
                 }
                 ForEach(state.config.mounts) { item in
                     HStack {
@@ -188,14 +201,17 @@ struct ManageView: View {
                     }
                 }
                 HStack {
-                    TextField("Paste a Google Drive folder or file link", text: $m.link)
-                        .textFieldStyle(.roundedBorder)
+                    Image(systemName: "link").foregroundStyle(.secondary).frame(width: 22)
+                    // The label is hidden because a form would put it in front of the box, on two lines.
+                    TextField("Google Drive link", text: $m.link, prompt: Text("Paste a Google Drive folder or file link"))
+                        .labelsHidden().textFieldStyle(.roundedBorder).multilineTextAlignment(.leading)
+                        .frame(minWidth: 240, maxWidth: .infinity)
                         .onSubmit(addLink)
                     if state.accounts.count > 1 {
                         Picker("", selection: Binding(get: { linkAccount?.id ?? "" }, set: { m.linkAccount = $0 })) {
                             ForEach(state.accounts) { Text($0.email).tag($0.id) }
                         }
-                        .labelsHidden().frame(maxWidth: 170)
+                        .labelsHidden().fixedSize()
                     }
                     Button(m.adding ? "Adding…" : "Add", action: addLink)
                         .disabled(m.link.trimmingCharacters(in: .whitespaces).isEmpty || m.adding)
@@ -203,29 +219,19 @@ struct ManageView: View {
             } header: {
                 Text("In Finder")
             } footer: {
-                HStack {
-                    Circle().fill(state.mounted ? .green : .secondary).frame(width: 8, height: 8)
-                    Text(state.mounted ? "Mounted at ~/ISA Mount" : (state.busy ?? "Not mounted"))
-                    Spacer()
-                    if state.mounted { Button("Open in Finder") { state.openInFinder() }.controlSize(.small) }
-                }
-                .font(.callout)
-                if state.mounted {
-                    Text("Tip: click Open in Finder, then drag the \(sidebarName) folder from your home folder into Finder's sidebar to keep it one click away.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                if state.mounted { sidebarTip }
             }
 
             AppearanceSection()
 
             Section("Settings") {
-                Picker("Cache size", selection: Binding(get: { state.config.cache_max_gb },
-                                                        set: { state.setCache($0) })) {
+                Picker(selection: Binding(get: { state.config.cache_max_gb }, set: { state.setCache($0) })) {
                     Text("Automatic (25% of free space)").tag(0)
                     ForEach([20, 50, 100, 150], id: \.self) { Text("\($0) GB").tag($0) }
+                } label: {
+                    Text("Cache size")
+                    Text("Only the parts you watch. Cleared when the drive restarts.")
                 }
-                Text("Only the parts you watch are stored. The cache is cleared every time the drive restarts.")
-                    .font(.caption).foregroundStyle(.secondary)
                 Picker("Play videos with", selection: $browser.playerPath) {
                     Text("The Mac's default app").tag("")
                     ForEach(Players.videoApps, id: \.self) { url in
@@ -238,7 +244,7 @@ struct ManageView: View {
                     HStack {
                         VStack(alignment: .leading) {
                             Text("Optimize IINA for streaming")
-                            Text("Turns off seek-bar thumbnails and folder auto-playlists, which read many files at once.")
+                            Text("Turns off thumbnails and auto-playlists, which read many files at once.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -266,7 +272,7 @@ struct ManageView: View {
                 }
                 .buttonStyle(.plain)
                 if m.showAdvanced {
-                    Text("Use your own Google Cloud OAuth client (Desktop app) instead of the built-in one. You'll need to sign in again.")
+                    Text("Use your own Google OAuth client (Desktop app). You'll need to sign in again.")
                         .font(.caption).foregroundStyle(.secondary)
                     TextField("Client ID", text: $m.customID)
                     SecureField("Client secret", text: $m.customSecret)
@@ -305,6 +311,31 @@ struct ManageView: View {
         } message: { _ in
             Text("Every account is signed out and everything leaves Finder, so you sign in and choose your drives again. Nothing is deleted on Google Drive.")
         }
+    }
+
+    private var sidebarTip: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { m.showTip.toggle() }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "lightbulb")
+                    Text("Tip: keep it in Finder's sidebar")
+                    Image(systemName: "chevron.right").imageScale(.small)
+                        .rotationEffect(.degrees(m.showTip ? 90 : 0))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if m.showTip {
+                Text("In Finder, press ⇧⌘H to open your home folder, then drag “\(sidebarName)” into the sidebar on the left. From then on it's one click away in every Finder window.")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .transition(.opacity)
+            }
+        }
+        .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 4)
     }
 
     private var sidebarName: String {

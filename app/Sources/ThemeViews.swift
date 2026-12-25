@@ -6,7 +6,9 @@ extension RGB {
 
     init?(_ c: Color) {
         guard let n = NSColor(c).usingColorSpace(.sRGB) else { return nil }
-        self.init(r: Double(n.redComponent), g: Double(n.greenComponent), b: Double(n.blueComponent))
+        // As saved, so that a color coming back from the color panel counts as the same one.
+        func step(_ v: CGFloat) -> Double { (min(1, max(0, Double(v))) * 255).rounded() / 255 }
+        self.init(r: step(n.redComponent), g: step(n.greenComponent), b: step(n.blueComponent))
     }
 }
 
