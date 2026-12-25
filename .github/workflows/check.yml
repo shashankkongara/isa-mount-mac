@@ -56,7 +56,11 @@ jobs:
 
   use:
     name: Mac app in use
-    runs-on: macos-15-intel # the other job has Apple silicon
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-15-intel, xcode-27] # the oldest macOS the app runs on, and macOS 27 with its new look
+    runs-on: ${{ matrix.mac }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
@@ -73,6 +77,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: pictures
+          name: pictures-${{ matrix.mac }}
           path: build/pictures
           if-no-files-found: ignore

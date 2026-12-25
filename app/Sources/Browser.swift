@@ -153,6 +153,8 @@ struct BrowserSheet: View {
             .padding()
         }
         .frame(width: 560, height: 600)
+        .surface(.background)
+        .themed()
         .onAppear { m.load(api) }
     }
 

@@ -116,6 +116,8 @@ struct MenuPanel: View {
         }
         .padding(14)
         .frame(width: 320)
+        .surface(.background)
+        .themed()
         .onAppear { browser.checkJobs() }
     }
 

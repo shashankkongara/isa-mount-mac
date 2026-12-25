@@ -91,6 +91,43 @@ func run() async {
     store.goBack()
     expect(await until { store.rows.count == 8 && !store.loading }, "Back from the settings shows Films again")
 
+    print("Looks")
+    let looks = UserDefaults(suiteName: "isa-mount-checks")!
+    looks.removePersistentDomain(forName: "isa-mount-checks")
+    let themes = Themes(store: looks)
+    for t in Theme.all {
+        guard let c = t.colors else { continue }
+        expect(c.readable == c, "\(t.name): text and icons are easy to see")
+    }
+    themes.choose(Theme.all[3], whileLight: true)
+    themes.set(.background, to: .white)
+    themes.set(.accent, to: .black)
+    let picked = themes.colors(of: themes.theme)!
+    expect(Palette.grayText(on: picked.background).contrast(with: picked.background) >= 4.5, "white as background becomes \(picked.background.hex)")
+    expect(picked.accent.contrast(with: picked.bars) >= 3, "black as accent becomes \(picked.accent.hex)")
+    let again = Themes(store: looks)
+    expect(again.mode == .dark && again.themeID == "ocean" && again.own == themes.own, "the choice and the colors are remembered")
+    themes.reset()
+    expect(themes.colors(of: themes.theme) == themes.theme.colors && !themes.isChanged(themes.theme), "Reset brings the theme's own colors back")
+    looks.removePersistentDomain(forName: "isa-mount-checks")
+    for t in Theme.all {
+        Themes.shared.choose(t, whileLight: true)
+        await picture("dark \(t.id)", shell, width: 1120, height: 560)
+    }
+    Themes.shared.choose(Theme.all[0])
+    store.go(.settings)
+    await picture("dark settings", shell, width: 1120, height: 1150)
+    await picture("dark menu", MenuPanel().environmentObject(state).environmentObject(store), width: 320)
+    store.goBack()
+    expect(await until { store.rows.count == 8 && !store.loading }, "back in Films")
+    store.selection = ["film3"]
+    store.showInfo = true
+    store.grid = true
+    await picture("dark thumbnails", shell, width: 1120, height: 700)
+    await picture("dark sheet", PromptSheet(prompt: .moveTo(store.selected)).environmentObject(state).environmentObject(store), width: 440)
+    store.showInfo = false
+    store.grid = false
+
     print("Changes and undo")
     let two = store.rows.filter { ["film3", "film4"].contains($0.id) }
     store.batchRename(two, find: ".mkv", with: " HD.mkv")

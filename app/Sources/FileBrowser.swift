@@ -70,6 +70,7 @@ struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
+        .surface(.sidebar)
         .safeAreaInset(edge: .bottom) {
             VStack(alignment: .leading, spacing: 3) {
                 Divider()
@@ -222,7 +223,7 @@ struct PathBar: View {
             .font(.callout)
             .padding(.horizontal, 8).padding(.vertical, 5)
         }
-        .background(.bar)
+        .surface(.bars, plain: .bar)
     }
 }
 
@@ -257,6 +258,7 @@ struct FileTable: View {
         } primaryAction: { ids in
             store.open(ids)
         }
+        .surface(.background)
         .onDeleteCommand { store.trashSelection() }
     }
 }
@@ -358,7 +360,7 @@ struct FileGrid: View {
             }
             .padding(14)
         }
-        .background(Color(nsColor: .textBackgroundColor))
+        .surface(.background, plain: Color(nsColor: .textBackgroundColor))
         .contextMenu { FileMenu(store: store, ids: []) }
         .onDeleteCommand { store.trashSelection() }
     }
@@ -429,8 +431,8 @@ struct GridCell: View {
             Text(file.isFolder ? "Folder" : file.sizeText).font(.caption2).foregroundStyle(.secondary)
         }
         .padding(8)
-        .background(selected ? Color.accentColor.opacity(0.22) : Color.clear, in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).stroke(selected ? Color.accentColor : .clear, lineWidth: 1.5))
+        .background(.tint.opacity(selected ? 0.22 : 0), in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(.tint.opacity(selected ? 1 : 0), lineWidth: 1.5))
         .contentShape(Rectangle())
     }
 }
@@ -481,7 +483,7 @@ struct InfoPanel: View {
                 .frame(maxWidth: .infinity).padding(.top, 60).padding(.horizontal, 14)
             }
         }
-        .background(.background)
+        .surface(.background, plain: .background)
     }
 
     private func row(_ label: String, _ value: String) -> some View {
@@ -519,7 +521,7 @@ struct StatusBar: View {
         }
         .font(.callout)
         .padding(.horizontal, 12).padding(.vertical, 5)
-        .background(.bar)
+        .surface(.bars, plain: .bar)
     }
 }
 
@@ -567,6 +569,8 @@ struct PromptSheet: View {
         }
         .padding(18)
         .frame(width: 440)
+        .surface(.background)
+        .themed()
         .onAppear(perform: start)
     }
 
@@ -603,6 +607,7 @@ struct PromptSheet: View {
                     }
                 }
             }
+            .surface(.bars)
             .frame(height: 260)
             .clipShape(RoundedRectangle(cornerRadius: 7))
         }
@@ -707,7 +712,7 @@ struct UploadBanner: View {
     var body: some View {
         if uploads.unfinished > 0 {
             HStack(spacing: 12) {
-                Image(systemName: "arrow.up.circle").font(.title2).foregroundStyle(Color.accentColor)
+                Image(systemName: "arrow.up.circle").font(.title2).foregroundStyle(.tint)
                 VStack(alignment: .leading, spacing: 5) {
                     HStack {
                         Text(uploads.totalFiles == 1 ? "Uploading “\(uploads.active[0].name)”" : "Uploading \(uploads.totalFiles) files")
@@ -722,7 +727,7 @@ struct UploadBanner: View {
                     .help("Stop uploading. Files that already arrived stay on Google Drive.")
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(Color.accentColor.opacity(0.08))
+            .background(.tint.opacity(0.08))
             Divider()
         }
         if let f = uploads.failed.first {
@@ -759,7 +764,7 @@ struct UnzipBanner: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "doc.zipper").font(.title2).foregroundStyle(Color.accentColor)
+            Image(systemName: "doc.zipper").font(.title2).foregroundStyle(.tint)
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Text("Unzipping “\(job.zip)”").font(.headline).lineLimit(1).truncationMode(.middle)
@@ -780,7 +785,7 @@ struct UnzipBanner: View {
                 .help("Stop unzipping. Files already unpacked stay in the new folder.")
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(Color.accentColor.opacity(0.08))
+        .background(.tint.opacity(0.08))
     }
 
     private var detail: String {

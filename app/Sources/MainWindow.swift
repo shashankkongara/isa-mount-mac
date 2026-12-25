@@ -31,6 +31,8 @@ struct MainWindow: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 900, minHeight: 560)
+        .surface(.background)
+        .themed()
         .onAppear { NSApp.activate(ignoringOtherApps: true) }
     }
 }
@@ -214,6 +216,8 @@ struct ManageView: View {
                 }
             }
 
+            AppearanceSection()
+
             Section("Settings") {
                 Picker("Cache size", selection: Binding(get: { state.config.cache_max_gb },
                                                         set: { state.setCache($0) })) {
@@ -280,6 +284,7 @@ struct ManageView: View {
             }
         }
         .formStyle(.grouped)
+        .surface(.background)
         .sheet(item: $m.browsing) { a in BrowserSheet(account: a).environmentObject(state) }
         .confirmationDialog("Remove \(m.removing?.email ?? "this account")?",
                             isPresented: Binding(get: { m.removing != nil }, set: { if !$0 { m.removing = nil } }),
@@ -335,7 +340,7 @@ struct AccountRow: View {
     var body: some View {
         HStack(spacing: 10) {
             ZStack {
-                Circle().fill(Color.accentColor.opacity(0.18))
+                Circle().fill(.tint.opacity(0.18))
                 Text(String(account.email.prefix(1)).uppercased()).font(.headline).foregroundStyle(.tint)
             }
             .frame(width: 30, height: 30)

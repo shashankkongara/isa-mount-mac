@@ -78,6 +78,10 @@ enum WindowOpener {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        MainActor.assumeIsolated { Themes.shared.applyMode() } // before the first window shows
+    }
+
     /// Opening the app yourself (Dock, Finder, Spotlight) shows the window in
     /// front; starting automatically at login stays quietly in the menu bar.
     func applicationDidFinishLaunching(_ notification: Notification) {
