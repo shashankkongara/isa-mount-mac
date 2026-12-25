@@ -55,6 +55,16 @@ sleep 4
 screencapture -x "$PICTURES/screen.png" || echo "(no pictures on this Mac)"
 pkill -x "ISA Mount"
 sleep 1
+ID=$(defaults read "$APP/Contents/Info" CFBundleIdentifier)
+defaults write "$ID" look.mode dark
+defaults write "$ID" look.theme ember
+open "$APP"
+sleep 4
+screencapture -x "$PICTURES/screen dark.png" || true
+pkill -x "ISA Mount"
+sleep 1
+defaults delete "$ID" look.mode
+defaults delete "$ID" look.theme
 
 echo "==> Check the app's logic"
 # Inside the app, so that it counts as the installed one.

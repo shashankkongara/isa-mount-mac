@@ -125,7 +125,7 @@ struct AppearanceSection: View {
                             ColorPicker(part.title, selection: Binding(
                                 get: { colors[part].color },
                                 set: { if let c = RGB($0) { themes.set(part, to: c) } }), supportsOpacity: false)
-                                .font(.callout)
+                                .font(.callout).fixedSize()
                         }
                         Spacer(minLength: 0)
                     }
