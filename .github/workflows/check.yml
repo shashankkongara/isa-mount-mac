@@ -46,10 +46,6 @@ jobs:
       ISAMOUNT_CLIENT_SECRET: check
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: engine/go.mod
-          cache-dependency-path: engine/go.sum
       - run: brew install --cask macos-fuse-t/homebrew-cask/fuse-t
       - name: Build it the way the README says, on a Mac without Go
         run: PATH=/usr/bin:/bin:/usr/sbin:/sbin bash build.sh
@@ -57,9 +53,6 @@ jobs:
         run: |
           "build/ISAMount.noindex/ISA Mount.app/Contents/Helpers/ISA Mount Engine" -version
           codesign --verify --deep --strict "build/ISAMount.noindex/ISA Mount.app"
-      - name: A drive that is really mounted with FUSE-T, on a stand-in for Google Drive
-        working-directory: engine
-        run: go test -v -run 'TestMountedDrive|TestEngineWaitsForSignIn' .
 
   use:
     name: Mac app in use
@@ -72,7 +65,11 @@ jobs:
           go-version-file: engine/go.mod
           cache-dependency-path: engine/go.sum
       - run: brew install --cask macos-fuse-t/homebrew-cask/fuse-t
-      - run: bash app/checks/try.sh
+      - name: A drive that is really mounted with FUSE-T, on a stand-in for Google Drive
+        working-directory: engine
+        run: go test -v -run 'TestMountedDrive|TestEngineWaitsForSignIn' .
+      - name: The app, installed and opened, with two pretend accounts
+        run: bash app/checks/try.sh
       - uses: actions/upload-artifact@v7
         if: always()
         with:
