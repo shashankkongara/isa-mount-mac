@@ -12,6 +12,13 @@ struct MainWindow: View {
             if let err = state.errorMessage {
                 Banner(text: err, color: .red) { state.errorMessage = nil }
             }
+            if let what = state.waitingFor {
+                Banner(text: "Your changes are saved. The drive picks them up when it's free: \(what).",
+                       color: .orange, action: "Restart now") { state.restartNow() }
+            }
+            if let p = state.lastProblem {
+                Banner(text: p, color: .orange) { state.dismissProblem() }
+            }
             Group {
                 if !state.fuseInstalled {
                     FuseStep()
@@ -24,6 +31,8 @@ struct MainWindow: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 900, minHeight: 560)
+        .surface(.background)
+        .themed()
         .onAppear { NSApp.activate(ignoringOtherApps: true) }
     }
 }
@@ -31,16 +40,17 @@ struct MainWindow: View {
 struct Banner: View {
     let text: String
     let color: Color
+    var action = "Dismiss"
     var dismiss: (() -> Void)?
     var body: some View {
         HStack(alignment: .top) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(color)
             Text(text).fixedSize(horizontal: false, vertical: true)
             Spacer()
-            if let dismiss { Button("Dismiss", action: dismiss).controlSize(.small) }
+            if let dismiss { Button(action, action: dismiss).controlSize(.small) }
         }
         .padding(10)
-        .background(color.opacity(0.12))
+        .background(color.opacity(0.12), ignoresSafeAreaEdges: []) // not behind the title bar
     }
 }
 
@@ -72,7 +82,7 @@ struct FuseStep: View {
                 Label(state.busy ?? "Download and install FUSE-T", systemImage: "arrow.down.circle")
                     .frame(minWidth: 260)
             }
-            .controlSize(.large).buttonStyle(.borderedProminent).disabled(state.busy != nil)
+            .controlSize(.large).mainButton().disabled(state.busy != nil)
             Text("Finish the installer that opens, then come back here. This page moves on by itself.")
                 .font(.callout).foregroundStyle(.secondary)
         }
@@ -87,12 +97,13 @@ struct SignInStep: View {
             StepHeader(step: "Step 2 of 3", title: "Sign in with Google",
                        text: "ISA Mount streams your Drive files, and lets Finder rename, move and make folders on Drive. Anything you delete goes to Drive's trash, where you can restore it.")
             Button {
-                state.signIn(write: true)
+                state.signIn()
             } label: {
                 Label(state.busy ?? "Sign in with Google", systemImage: "person.crop.circle.badge.checkmark")
                     .frame(minWidth: 260)
             }
-            .controlSize(.large).buttonStyle(.borderedProminent).disabled(state.busy != nil)
+            .controlSize(.large).mainButton().disabled(state.busy != nil)
+            if state.signingIn { Button("Cancel") { state.cancelSignIn() } }
             VStack(spacing: 4) {
                 Text("Your browser opens Google's sign-in page. You can add more accounts later.")
                 Text("If Google says the app isn't verified, click **Advanced → Go to GDriveMount**.")
@@ -103,13 +114,17 @@ struct SignInStep: View {
     }
 }
 
+enum ClientChange { case own, builtIn }
+
 final class ManageModel: ObservableObject {
     @Published var browsing: Account?
     @Published var removing: Account?
+    @Published var changingClient: ClientChange?
     @Published var linkAccount = ""
     @Published var link = ""
     @Published var adding = false
     @Published var showAdvanced = false
+    @Published var showTip = false
     @Published var customID = ""
     @Published var customSecret = ""
 }
@@ -117,7 +132,11 @@ final class ManageModel: ObservableObject {
 struct ManageView: View {
     @EnvironmentObject var state: AppState
     @EnvironmentObject var browser: BrowserStore
-    @StateObject private var m = ManageModel()
+    @StateObject private var m: ManageModel
+
+    init(model: @autoclosure @escaping () -> ManageModel = ManageModel()) {
+        _m = StateObject(wrappedValue: model())
+    }
 
     var body: some View {
         Form {
@@ -125,7 +144,7 @@ struct ManageView: View {
                 ForEach(state.accounts) { a in AccountRow(account: a, model: m) }
                 HStack(spacing: 12) {
                     Button {
-                        state.signIn(write: true)
+                        state.signIn()
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: "plus.circle.fill").font(.title2).foregroundStyle(.tint)
@@ -136,14 +155,15 @@ struct ManageView: View {
                         .padding(.vertical, 6)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain).disabled(state.busy != nil)
+                    if state.signingIn { Button("Cancel") { state.cancelSignIn() } }
                 }
-                .disabled(state.busy != nil)
             } header: {
                 Text("Google accounts")
             } footer: {
-                Text("Accounts marked “Can organise files” let you rename, move, make folders and delete in Finder. Deleted items go to Drive's trash.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Text("“Can organise files” lets Finder rename, move and delete. Deleted items go to Drive's trash.")
+                    .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 4)
             }
 
@@ -155,6 +175,13 @@ struct ManageView: View {
                             .foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 6)
+                } else {
+                    HStack {
+                        Circle().fill(state.mounted ? .green : .secondary).frame(width: 8, height: 8).frame(width: 22)
+                        Text(state.mounted ? "Mounted at ~/ISA Mount" : (state.busy ?? "Not mounted"))
+                        Spacer()
+                        Button("Open in Finder") { state.openInFinder() }.disabled(!state.mounted)
+                    }
                 }
                 ForEach(state.config.mounts) { item in
                     HStack {
@@ -162,6 +189,9 @@ struct ManageView: View {
                         VStack(alignment: .leading) {
                             Text(item.name)
                             Text(caption(item)).font(.caption).foregroundStyle(.secondary)
+                            if let p = state.problem(item) {
+                                Text("Can't be opened: \(p)").font(.caption).foregroundStyle(.orange)
+                            }
                         }
                         Spacer()
                         Button { state.openInFinder(item) } label: { Image(systemName: "folder") }
@@ -171,14 +201,17 @@ struct ManageView: View {
                     }
                 }
                 HStack {
-                    TextField("Paste a Google Drive folder or file link", text: $m.link)
-                        .textFieldStyle(.roundedBorder)
+                    Image(systemName: "link").foregroundStyle(.secondary).frame(width: 22)
+                    // The label is hidden because a form would put it in front of the box, on two lines.
+                    TextField("Google Drive link", text: $m.link, prompt: Text("Paste a Google Drive folder or file link"))
+                        .labelsHidden().textFieldStyle(.roundedBorder).multilineTextAlignment(.leading)
+                        .frame(minWidth: 240, maxWidth: .infinity)
                         .onSubmit(addLink)
                     if state.accounts.count > 1 {
-                        Picker("", selection: $m.linkAccount) {
+                        Picker("", selection: Binding(get: { linkAccount?.id ?? "" }, set: { m.linkAccount = $0 })) {
                             ForEach(state.accounts) { Text($0.email).tag($0.id) }
                         }
-                        .labelsHidden().frame(maxWidth: 170)
+                        .labelsHidden().fixedSize()
                     }
                     Button(m.adding ? "Adding…" : "Add", action: addLink)
                         .disabled(m.link.trimmingCharacters(in: .whitespaces).isEmpty || m.adding)
@@ -186,27 +219,19 @@ struct ManageView: View {
             } header: {
                 Text("In Finder")
             } footer: {
-                HStack {
-                    Circle().fill(state.mounted ? .green : .secondary).frame(width: 8, height: 8)
-                    Text(state.mounted ? "Mounted at ~/ISA Mount" : (state.busy ?? "Not mounted"))
-                    Spacer()
-                    if state.mounted { Button("Open in Finder") { state.openInFinder() }.controlSize(.small) }
-                }
-                .font(.callout)
-                if state.mounted {
-                    Text("Tip: click Open in Finder, then drag the \(sidebarName) folder from your home folder into Finder's sidebar to keep it one click away.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                if state.mounted { sidebarTip }
             }
 
+            AppearanceSection()
+
             Section("Settings") {
-                Picker("Cache size", selection: Binding(get: { state.config.cache_max_gb },
-                                                        set: { state.setCache($0) })) {
+                Picker(selection: Binding(get: { state.config.cache_max_gb }, set: { state.setCache($0) })) {
                     Text("Automatic (25% of free space)").tag(0)
                     ForEach([20, 50, 100, 150], id: \.self) { Text("\($0) GB").tag($0) }
+                } label: {
+                    Text("Cache size")
+                    Text("Only the parts you watch. Cleared when the drive restarts.")
                 }
-                Text("Only the parts you watch are stored. The cache is cleared every time the Mac restarts.")
-                    .font(.caption).foregroundStyle(.secondary)
                 Picker("Play videos with", selection: $browser.playerPath) {
                     Text("The Mac's default app").tag("")
                     ForEach(Players.videoApps, id: \.self) { url in
@@ -219,7 +244,7 @@ struct ManageView: View {
                     HStack {
                         VStack(alignment: .leading) {
                             Text("Optimize IINA for streaming")
-                            Text("Turns off seek-bar thumbnails and folder auto-playlists, which read many files at once.")
+                            Text("Turns off thumbnails and auto-playlists, which read many files at once.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -247,15 +272,15 @@ struct ManageView: View {
                 }
                 .buttonStyle(.plain)
                 if m.showAdvanced {
-                    Text("Use your own Google Cloud OAuth client (Desktop app) instead of the built-in one. You'll need to sign in again.")
+                    Text("Use your own Google OAuth client (Desktop app). You'll need to sign in again.")
                         .font(.caption).foregroundStyle(.secondary)
                     TextField("Client ID", text: $m.customID)
                     SecureField("Client secret", text: $m.customSecret)
                     HStack {
-                        Button("Use my client") { state.setCustomClient(id: m.customID, secret: m.customSecret) }
+                        Button("Use my client") { m.changingClient = .own }
                             .disabled(m.customID.isEmpty || m.customSecret.isEmpty)
                         if state.config.custom_client == true {
-                            Button("Back to built-in client") { state.setCustomClient(id: "", secret: "") }
+                            Button("Back to built-in client") { m.changingClient = .builtIn }
                         }
                         Spacer()
                         Button("Restart engine") { state.restart() }
@@ -265,6 +290,7 @@ struct ManageView: View {
             }
         }
         .formStyle(.grouped)
+        .surface(.background)
         .sheet(item: $m.browsing) { a in BrowserSheet(account: a).environmentObject(state) }
         .confirmationDialog("Remove \(m.removing?.email ?? "this account")?",
                             isPresented: Binding(get: { m.removing != nil }, set: { if !$0 { m.removing = nil } }),
@@ -273,6 +299,43 @@ struct ManageView: View {
         } message: { a in
             Text("Its \(state.items(of: a).count) item(s) leave Finder. Nothing is deleted on Google Drive.")
         }
+        .confirmationDialog("Change the Google client?",
+                            isPresented: Binding(get: { m.changingClient != nil }, set: { if !$0 { m.changingClient = nil } }),
+                            presenting: m.changingClient) { change in
+            Button("Change and Sign Out", role: .destructive) {
+                switch change {
+                case .own: state.setCustomClient(id: m.customID, secret: m.customSecret)
+                case .builtIn: state.setCustomClient(id: "", secret: "")
+                }
+            }
+        } message: { _ in
+            Text("Every account is signed out and everything leaves Finder, so you sign in and choose your drives again. Nothing is deleted on Google Drive.")
+        }
+    }
+
+    private var sidebarTip: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { m.showTip.toggle() }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "lightbulb")
+                    Text("Tip: keep it in Finder's sidebar")
+                    Image(systemName: "chevron.right").imageScale(.small)
+                        .rotationEffect(.degrees(m.showTip ? 90 : 0))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if m.showTip {
+                Text("In Finder, press ⇧⌘H to open your home folder, then drag “\(sidebarName)” into the sidebar on the left. From then on it's one click away in every Finder window.")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .transition(.opacity)
+            }
+        }
+        .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 4)
     }
 
     private var sidebarName: String {
@@ -285,9 +348,11 @@ struct ManageView: View {
         return "\(item.kindLabel) · \(a.email)"
     }
 
+    private var linkAccount: Account? { state.accounts.first { $0.id == m.linkAccount } ?? state.accounts.first }
+
     private func addLink() {
         let l = m.link
-        guard let a = state.account(id: m.linkAccount.isEmpty ? nil : m.linkAccount) else { return }
+        guard let a = linkAccount else { return }
         m.adding = true
         Task {
             await state.addLink(l, account: a)
@@ -306,7 +371,7 @@ struct AccountRow: View {
     var body: some View {
         HStack(spacing: 10) {
             ZStack {
-                Circle().fill(Color.accentColor.opacity(0.18))
+                Circle().fill(.tint.opacity(0.18))
                 Text(String(account.email.prefix(1)).uppercased()).font(.headline).foregroundStyle(.tint)
             }
             .frame(width: 30, height: 30)
@@ -325,16 +390,16 @@ struct AccountRow: View {
                 .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            if state.problem(account) != nil {
-                Button("Sign in again") { state.signIn(write: account.canWrite, again: account) }
+            if state.needsSignIn(account) {
+                Button("Sign in again") { state.signIn(again: account) }
                     .disabled(state.busy != nil)
             }
             Button("Browse…") { model.browsing = account }
             Menu {
                 if !account.canWrite {
-                    Button("Allow organising files…") { state.signIn(write: true, again: account) }
+                    Button("Allow organising files…") { state.signIn(again: account) }
                 }
-                Button("Sign in again…") { state.signIn(write: account.canWrite, again: account) }
+                Button("Sign in again…") { state.signIn(again: account) }
                 Divider()
                 Button("Remove account…", role: .destructive) { model.removing = account }
             } label: {

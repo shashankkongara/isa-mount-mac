@@ -37,20 +37,34 @@ struct EngineStatus: Decodable, Equatable {
         let inflight: Int
         var id: String { name }
     }
-    let downloaded_mb: Int
-    let typical_connection_mb_s: Double
-    let slow_connection_retries: Int
-    let errors: Int
-    let queued_blocks: Int
-    let cache_mb: Int
-    let open_files: [OpenFile]?
-    let accounts: [AccountStatus]?
-
     struct AccountStatus: Decodable, Equatable {
         let id: String
         let ok: Bool
         let error: String?
+        let sign_in_needed: Bool?
     }
+    /// The last time a player couldn't be given what it asked for.
+    struct Problem: Decodable, Equatable {
+        let text: String
+        let at: Double
+    }
+    /// A picked item that can't be opened any more.
+    struct Unavailable: Decodable, Equatable {
+        let account: String
+        let id: String
+        let error: String
+    }
+
+    let version: String? // nil: an engine from before 2.4
+    let state: String? // starting, waiting, mounted, sign_in
+    let downloaded_mb: Int
+    let cache_mb: Int
+    let open_files: [OpenFile]?
+    let accounts: [AccountStatus]?
+    let problem: Problem?
+    let unavailable_items: [Unavailable]?
+
+    var playing: [String] { (open_files ?? []).filter { $0.opens > 0 }.map(\.name) }
 }
 
 /// Runs the bundled engine as a per-user launchd agent.
@@ -76,6 +90,7 @@ enum Engine {
             "RunAtLoad": true,
             "KeepAlive": true,
             "ThrottleInterval": 20,
+            "ExitTimeOut": 10, // it needs a moment to unmount; a stuck one is ended after this
             "ProcessType": "Interactive",
             "StandardOutPath": Paths.log.path,
             "StandardErrorPath": Paths.log.path,
@@ -88,22 +103,51 @@ enum Engine {
         try data.write(to: Paths.agentPlist, options: .atomic)
     }
 
-    /// (Re)starts the engine with the current config.
+    /// Starting and stopping never overlap: launchd refuses to start an agent that
+    /// is still on its way out.
+    private static let turn = NSLock()
+
+    struct StartError: LocalizedError {
+        let detail: String
+        var errorDescription: String? {
+            "The drive's engine didn't start (\(detail)). Try Restart in the menu bar; if that doesn't help, restart the Mac."
+        }
+    }
+
+    /// (Re)starts the engine with the current config. Takes a few seconds: not for the main thread.
     static func start() throws {
+        turn.lock()
+        defer { turn.unlock() }
         try writePlist()
         trimLog()
-        stop()
-        run("/bin/launchctl", ["bootstrap", domain, Paths.agentPlist.path])
+        halt()
+        var code: Int32 = 0
+        for attempt in 0..<10 {
+            if attempt > 0 { usleep(500_000) }
+            code = run("/bin/launchctl", ["bootstrap", domain, Paths.agentPlist.path])
+            if code == 0 || isLoaded { return }
+        }
+        throw StartError(detail: "launchd error \(code)")
     }
 
     static func stop() {
-        run("/bin/launchctl", ["bootout", domain, Paths.agentPlist.path])
-        unmount()
+        turn.lock()
+        defer { turn.unlock() }
+        halt()
     }
 
     static func remove() {
-        stop()
+        turn.lock()
+        defer { turn.unlock() }
+        halt()
         try? FileManager.default.removeItem(at: Paths.agentPlist)
+    }
+
+    private static func halt() {
+        run("/bin/launchctl", ["bootout", "\(domain)/\(Paths.agentLabel)"])
+        // bootout comes back before the engine has unmounted and quit.
+        for _ in 0..<60 where isLoaded { usleep(250_000) }
+        unmount()
     }
 
     static var isLoaded: Bool { run("/bin/launchctl", ["print", "\(domain)/\(Paths.agentLabel)"]) == 0 }
@@ -115,39 +159,56 @@ enum Engine {
         }
     }
 
+    /// Reads macOS's own list of mounts; asking the folder itself would hang when the engine is stuck.
     static func isMounted(at url: URL = Paths.mount) -> Bool {
-        var st = statfs()
-        guard statfs(url.path, &st) == 0 else { return false }
-        let on = withUnsafePointer(to: &st.f_mntonname) {
-            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+        let count = getfsstat(nil, 0, MNT_NOWAIT)
+        guard count > 0 else { return false }
+        var list = Array(repeating: statfs(), count: Int(count) + 8)
+        let got = getfsstat(&list, Int32(list.count * MemoryLayout<statfs>.stride), MNT_NOWAIT)
+        return list.prefix(Int(max(0, got))).contains { fs in
+            var on = fs.f_mntonname
+            return withUnsafePointer(to: &on) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+            } == url.path
         }
-        return on == url.path
     }
 
     static func status() async -> EngineStatus? {
-        var req = URLRequest(url: Paths.statusURL)
-        req.timeoutInterval = 1.5
-        guard let (data, _) = try? await URLSession.shared.data(for: req) else { return nil }
+        guard let (data, _) = try? await URLSession.shared.data(for: request("status", timeout: 1.5)) else { return nil }
         return try? JSONDecoder().decode(EngineStatus.self, from: data)
     }
 
-    private static var base: URL { Paths.statusURL.deletingLastPathComponent() }
+    /// A request to the engine. Those that change something need POST and the header,
+    /// which keeps web pages from making them.
+    private static func request(_ path: String, _ query: [String: String] = [:], post: Bool = false,
+                                timeout: TimeInterval) -> URLRequest {
+        var c = URLComponents(url: Paths.statusURL.deletingLastPathComponent().appendingPathComponent(path),
+                              resolvingAgainstBaseURL: false)!
+        if !query.isEmpty { c.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) } }
+        var req = URLRequest(url: c.url!)
+        req.timeoutInterval = timeout
+        if post {
+            req.httpMethod = "POST"
+            req.setValue("1", forHTTPHeaderField: "X-ISA-Mount")
+        }
+        return req
+    }
+
+    /// Where a file is inside ~/ISA Mount: `ids` are the picked item, the folders below it, and the file.
+    /// Only the engine knows: it renames files that clash or that macOS couldn't show.
+    static func locate(account: String, ids: [String]) async -> URL? {
+        let req = request("locate", ["account": account, "ids": ids.joined(separator: ",")], timeout: 20)
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let path = (try? JSONDecoder().decode([String: String].self, from: data))?["path"] else { return nil }
+        return URL(fileURLWithPath: Paths.mount.path + path)
+    }
 
     /// Asks the engine to unpack a zip on Drive into a new folder next to it.
     static func unzip(account: String, zip: String, parent: String) async throws {
-        var c = URLComponents(url: base.appendingPathComponent("unzip"), resolvingAgainstBaseURL: false)!
-        c.queryItems = [.init(name: "account", value: account), .init(name: "id", value: zip),
-                        .init(name: "parent", value: parent)]
-        var req = URLRequest(url: c.url!)
-        req.httpMethod = "POST"
-        req.setValue("1", forHTTPHeaderField: "X-ISA-Mount")
-        req.timeoutInterval = 10
+        let req = request("unzip", ["account": account, "id": zip, "parent": parent], post: true, timeout: 10)
         let (data, resp) = try await URLSession.shared.data(for: req)
         guard let http = resp as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        if http.statusCode == 404 {
-            throw NSError(domain: "ISAMount", code: 1, userInfo: [NSLocalizedDescriptionKey:
-                "The drive needs a restart to unzip: choose Restart in the menu bar, then try again."])
-        }
         guard http.statusCode == 200 else {
             let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             throw NSError(domain: "ISAMount", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: text])
@@ -155,46 +216,21 @@ enum Engine {
     }
 
     static func jobs() async -> [UnzipJob]? {
-        var req = URLRequest(url: base.appendingPathComponent("jobs"))
-        req.timeoutInterval = 2
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+        guard let (data, resp) = try? await URLSession.shared.data(for: request("jobs", timeout: 2)),
               (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         return try? JSONDecoder().decode([UnzipJob].self, from: data)
     }
 
     static func cancelJob(_ id: String) async {
-        var c = URLComponents(url: base.appendingPathComponent("jobs/cancel"), resolvingAgainstBaseURL: false)!
-        c.queryItems = [.init(name: "id", value: id)]
-        var req = URLRequest(url: c.url!)
-        req.httpMethod = "POST"
-        req.setValue("1", forHTTPHeaderField: "X-ISA-Mount")
-        _ = try? await URLSession.shared.data(for: req)
+        _ = try? await URLSession.shared.data(for: request("jobs/cancel", ["id": id], post: true, timeout: 5))
     }
 
     /// Makes the mounted drive forget its cached folder listings, so Finder and
     /// players see what is on Google Drive right now. Playback isn't interrupted.
     @discardableResult
     static func refresh() async -> Bool {
-        var req = URLRequest(url: Paths.statusURL.deletingLastPathComponent().appendingPathComponent("refresh"))
-        req.timeoutInterval = 3
-        guard let (_, resp) = try? await URLSession.shared.data(for: req) else { return false }
+        guard let (_, resp) = try? await URLSession.shared.data(for: request("refresh", post: true, timeout: 3)) else { return false }
         return (resp as? HTTPURLResponse)?.statusCode == 200
-    }
-
-    /// True when the engine's last start failed because the Google login is no longer valid.
-    static func logShowsAuthError() -> Bool {
-        let tail = logTail(16384)
-        let last = tail.range(of: "isa-mount: mounting", options: .backwards).map { tail[$0.lowerBound...] } ?? tail[...]
-        return last.contains("invalid_grant") || last.contains("unauthorized_client")
-            || last.contains("Token has been expired or revoked")
-    }
-
-    static func logTail(_ bytes: UInt64) -> String {
-        guard let fh = FileHandle(forReadingAtPath: Paths.log.path) else { return "" }
-        defer { try? fh.close() }
-        let size = (try? fh.seekToEnd()) ?? 0
-        try? fh.seek(toOffset: size > bytes ? size - bytes : 0)
-        return String(decoding: fh.readDataToEndOfFile(), as: UTF8.self)
     }
 
     private static func trimLog() {
@@ -207,6 +243,12 @@ enum Engine {
 
 enum FuseT {
     static var installed: Bool { FileManager.default.fileExists(atPath: "/usr/local/lib/libfuse-t.dylib") }
+
+    struct SignatureError: LocalizedError {
+        var errorDescription: String? {
+            "The FUSE-T installer that arrived isn't properly signed, so it wasn't opened. Try again, or get it from fuse-t.org."
+        }
+    }
 
     /// Downloads FUSE-T's signed installer from its official GitHub releases and opens it.
     static func downloadAndOpenInstaller() async throws {
@@ -223,6 +265,11 @@ enum FuseT {
         let dest = FileManager.default.temporaryDirectory.appendingPathComponent(url.lastPathComponent)
         try? FileManager.default.removeItem(at: dest)
         try FileManager.default.moveItem(at: tmp, to: dest)
+        // macOS only checks the signature of files a browser downloaded, so do it here.
+        guard await Task.detached(operation: { Engine.run("/usr/sbin/pkgutil", ["--check-signature", dest.path]) }).value == 0 else {
+            try? FileManager.default.removeItem(at: dest)
+            throw SignatureError()
+        }
         await MainActor.run { _ = NSWorkspace.shared.open(dest) }
     }
 }

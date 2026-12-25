@@ -127,31 +127,6 @@ extension DriveAPI {
         + "thumbnailLink,driveId,owners(displayName),videoMediaMetadata(width,height,durationMillis),"
         + "shortcutDetails(targetId,targetMimeType),capabilities(canRename,canTrash,canAddChildren,canMoveItemWithinDrive)"
 
-    /// Any Drive v3 call. `body` is sent as JSON.
-    @discardableResult
-    func call(_ method: String, _ path: String, _ query: [String: String] = [:],
-              body: [String: Any]? = nil) async throws -> [String: Any] {
-        var c = URLComponents(string: "https://www.googleapis.com/drive/v3/" + path)!
-        c.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
-        // URLComponents leaves "+" alone, and Google reads a bare "+" as a space.
-        c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        var req = URLRequest(url: c.url!)
-        req.httpMethod = method
-        req.setValue("Bearer \(try await tokens.token())", forHTTPHeaderField: "Authorization")
-        if let body {
-            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-            req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        }
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(code) else {
-            let msg = ((obj["error"] as? [String: Any])?["message"] as? String) ?? "request failed"
-            throw APIError.http(code, msg)
-        }
-        return obj
-    }
-
     static func parse(_ f: [String: Any]) -> DriveFile? {
         guard let id = f["id"] as? String, let name = f["name"] as? String else { return nil }
         var d = DriveFile(id: id, name: name, mime: (f["mimeType"] as? String) ?? "")
@@ -289,45 +264,100 @@ extension DriveAPI {
         return NSImage(data: data)
     }
 
-    /// Uploads a local file into a Drive folder, reporting progress from 0 to 1.
-    func upload(_ local: URL, to parent: String, progress: @escaping @Sendable (Double) -> Void) async throws -> DriveFile {
-        var c = URLComponents(string: "https://www.googleapis.com/upload/drive/v3/files")!
+    /// Uploads a local file into a Drive folder, reporting the bytes that arrived.
+    /// It goes up in pieces: after a dropped connection it carries on from what
+    /// Google already has. Cancelling the task ends it, and leaves nothing on Drive.
+    func upload(_ local: URL, to parent: String, progress: @escaping @Sendable (Int64) -> Void) async throws -> DriveFile {
+        let file = try FileHandle(forReadingFrom: local)
+        defer { try? file.close() }
+        let size = Int64(try file.seekToEnd())
+
+        var c = URLComponents(string: Google.api + "/upload/drive/v3/files")!
         c.queryItems = [.init(name: "uploadType", value: "resumable"), .init(name: "supportsAllDrives", value: "true"),
                         .init(name: "fields", value: Self.fileFields)]
         var start = URLRequest(url: c.url!)
         start.httpMethod = "POST"
-        start.setValue("Bearer \(try await tokens.token())", forHTTPHeaderField: "Authorization")
         start.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        start.setValue(String(size), forHTTPHeaderField: "X-Upload-Content-Length")
         start.httpBody = try JSONSerialization.data(withJSONObject: ["name": local.lastPathComponent, "parents": [parent]])
-        let (sdata, sresp) = try await URLSession.shared.data(for: start)
-        guard let http = sresp as? HTTPURLResponse, http.statusCode == 200,
-              let loc = http.value(forHTTPHeaderField: "Location"), let session = URL(string: loc) else {
-            let obj = (try? JSONSerialization.jsonObject(with: sdata) as? [String: Any]) ?? [:]
-            let msg = ((obj["error"] as? [String: Any])?["message"] as? String) ?? "couldn't start the upload"
-            throw APIError.http((sresp as? HTTPURLResponse)?.statusCode ?? 0, msg)
+        // Opening an upload makes nothing on Drive yet, so it can be tried again.
+        let (_, opened) = try await send(start, repeatable: true)
+        guard let session = opened.value(forHTTPHeaderField: "Location").flatMap(URL.init(string:)) else {
+            throw APIError.uploadLost
         }
+
+        let piece: Int64 = 16 << 20 // Google wants multiples of 256 KB
+        var sent: Int64 = 0
+        var failures = 0
+        var ask = false // after a failure: ask how much arrived
+        while true {
+            try Task.checkCancellation()
+            do {
+                switch try await putPiece(of: file, size: size, from: ask ? nil : sent, piece: piece, to: session, progress: progress) {
+                case .finished(let f):
+                    progress(size)
+                    return f
+                case .has(let n):
+                    if n > sent { failures = 0 }
+                    sent = n
+                    ask = false
+                    progress(sent)
+                }
+            } catch {
+                let passing = (error as? APIError)?.passing ?? (error as? URLError).map { $0.code != .cancelled } ?? false
+                failures += 1
+                guard passing, failures <= 10 else { throw error }
+                ask = true
+                try await Self.pause(failures)
+            }
+        }
+    }
+
+    private enum PieceResult { case finished(DriveFile), has(Int64) }
+
+    /// Sends the piece that starts at `from`; nil only asks how much Google has.
+    private func putPiece(of file: FileHandle, size: Int64, from: Int64?, piece: Int64, to session: URL,
+                          progress: @escaping @Sendable (Int64) -> Void) async throws -> PieceResult {
         var put = URLRequest(url: session)
         put.httpMethod = "PUT"
-        let (data, resp) = try await URLSession.shared.upload(for: put, fromFile: local,
-                                                              delegate: UploadProgress(report: progress))
-        let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-        guard let code = (resp as? HTTPURLResponse)?.statusCode, (200..<300).contains(code),
-              let d = Self.parse(obj) else {
-            let msg = ((obj["error"] as? [String: Any])?["message"] as? String) ?? "upload failed"
-            throw APIError.http((resp as? HTTPURLResponse)?.statusCode ?? 0, msg)
+        put.timeoutInterval = 120
+        var body = Data()
+        if let from, size > 0 {
+            try file.seek(toOffset: UInt64(from))
+            body = try file.read(upToCount: Int(min(piece, size - from))) ?? Data()
+            guard !body.isEmpty else { throw CocoaError(.fileReadUnknown) } // it was cut short meanwhile
+            put.setValue("bytes \(from)-\(from + Int64(body.count) - 1)/\(size)", forHTTPHeaderField: "Content-Range")
+        } else {
+            put.setValue("bytes */\(size)", forHTTPHeaderField: "Content-Range")
         }
-        return d
+        let base = from ?? 0
+        let (data, resp) = try await URLSession.shared.upload(for: put, from: body,
+                                                              delegate: UploadProgress { progress(base + $0) })
+        guard let http = resp as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        switch http.statusCode {
+        case 200, 201:
+            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let f = Self.parse(obj) else {
+                throw APIError.http(0, "unexpected reply")
+            }
+            return .finished(f)
+        case 308: // "Range: bytes=0-N" means N+1 bytes arrived; without it, none
+            let last = http.value(forHTTPHeaderField: "Range")?.split(separator: "-").last.flatMap { Int64($0) }
+            return .has(last.map { $0 + 1 } ?? 0)
+        case 404, 410:
+            throw APIError.uploadLost
+        default:
+            throw APIError(http.statusCode, data)
+        }
     }
 }
 
 final class UploadProgress: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    let report: @Sendable (Double) -> Void
-    init(report: @escaping @Sendable (Double) -> Void) { self.report = report }
+    let report: @Sendable (Int64) -> Void
+    init(report: @escaping @Sendable (Int64) -> Void) { self.report = report }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
                     totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
-        guard totalBytesExpectedToSend > 0 else { return }
-        report(Double(totalBytesSent) / Double(totalBytesExpectedToSend))
+        report(totalBytesSent)
     }
 }
 

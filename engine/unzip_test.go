@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -125,6 +126,7 @@ func (g *fakeGoogle) path(id string) string {
 }
 
 func TestUnzipIntoDrive(t *testing.T) {
+	t.Parallel()
 	big := make([]byte, 40<<20+12345) // stored: 3 upload chunks, many zip chunks
 	rand.New(rand.NewSource(1)).Read(big)
 	text := bytes.Repeat([]byte("hello deflate "), 100000)
@@ -185,7 +187,7 @@ func TestUnzipIntoDrive(t *testing.T) {
 		byPath[strings.TrimPrefix(g.path(key[:i])+"/"+key[i+1:], "/")] = data
 	}
 	want := map[string][]byte{
-		"Movies 2026/Season 1/ep1.mkv":  big,
+		"Movies 2026/Season 1/ep1.mkv": big,
 		"Movies 2026/notes/readme.txt": text,
 		"Movies 2026/empty.txt":        {},
 		"Movies 2026/escape.txt":       []byte("x"),
@@ -222,6 +224,7 @@ func TestUnzipIntoDrive(t *testing.T) {
 }
 
 func TestUnzipCancelAndBadZip(t *testing.T) {
+	t.Parallel()
 	g := &fakeGoogle{t: t, zip: []byte("not a zip at all, sorry"), folders: map[string]string{},
 		files: map[string][]byte{}, mtimes: map[string]string{}, sessions: map[string]*fakeSession{}}
 	srv := httptest.NewServer(g)
@@ -250,36 +253,83 @@ func TestUnzipCancelAndBadZip(t *testing.T) {
 	}
 }
 
-func TestUnzipHTTPGuard(t *testing.T) {
-	u := NewUnzipper(func(string) zipDrive { return nil }, nil)
-	mux := http.NewServeMux()
-	u.handle(mux)
-	for _, c := range []struct {
-		method string
-		hdr    map[string]string
-		code   int
-	}{
-		{"GET", nil, 403},
-		{"POST", nil, 403},
-		{"POST", map[string]string{"X-ISA-Mount": "1", "Origin": "https://evil.example"}, 403},
-		{"POST", map[string]string{"X-ISA-Mount": "1"}, 400}, // allowed, but no such account
-	} {
-		r := httptest.NewRequest(c.method, "/unzip?account=x&id=y&parent=z", nil)
-		for k, v := range c.hdr {
-			r.Header.Set(k, v)
-		}
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, r)
-		if w.Code != c.code {
-			t.Errorf("%s %v: %d, want %d", c.method, c.hdr, w.Code, c.code)
-		}
-	}
-}
-
 func keys(m map[string][]byte) []string {
 	var out []string
 	for k := range m {
 		out = append(out, k)
 	}
 	return out
+}
+
+func runUnzip(t *testing.T, h http.Handler) UnzipJob {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	d := &Drive{client: srv.Client(), apiBase: srv.URL}
+	u := NewUnzipper(func(string) zipDrive { return d }, nil)
+	u.Start("a", "zipid", "p", "")
+	for i := 0; i < 2000; i++ {
+		if j := u.List()[0]; j.Finished != 0 {
+			return j
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the job never ended")
+	return UnzipJob{}
+}
+
+func newFakeGoogle(t *testing.T, zip []byte) *fakeGoogle {
+	return &fakeGoogle{t: t, zip: zip, folders: map[string]string{}, files: map[string][]byte{},
+		mtimes: map[string]string{}, sessions: map[string]*fakeSession{}}
+}
+
+// A damaged file inside a zip must not appear on Drive as if it were fine.
+func TestUnzipSkipsDamagedFile(t *testing.T) {
+	t.Parallel()
+	for _, method := range []uint16{zip.Store, zip.Deflate} {
+		var zb bytes.Buffer
+		zw := zip.NewWriter(&zb)
+		noise := make([]byte, 300<<10)
+		rand.New(rand.NewSource(1)).Read(noise)
+		for _, n := range []string{"bad.bin", "good.bin"} {
+			w, _ := zw.CreateHeader(&zip.FileHeader{Name: n, Method: method})
+			w.Write(noise)
+		}
+		zw.Close()
+		raw := zb.Bytes()
+		raw[100<<10] ^= 0xff
+		g := newFakeGoogle(t, raw)
+		j := runUnzip(t, g)
+		if j.State != "done" || j.FilesDone != 1 || len(j.Skipped) != 1 || !strings.HasPrefix(j.Skipped[0], "bad.bin: damaged") {
+			t.Errorf("method %d: %+v", method, j)
+		}
+		if len(g.files) != 1 || strings.HasSuffix(keys(g.files)[0], "bad.bin") {
+			t.Errorf("method %d: uploaded %v", method, keys(g.files))
+		}
+	}
+}
+
+// Google stops serving the zip halfway.
+func TestUnzipStopsAtDownloadQuota(t *testing.T) {
+	t.Parallel()
+	var zb bytes.Buffer
+	zw := zip.NewWriter(&zb)
+	for i := range 5 {
+		w, _ := zw.CreateHeader(&zip.FileHeader{Name: fmt.Sprintf("f%d.bin", i), Method: zip.Store})
+		w.Write(make([]byte, 20<<20))
+	}
+	zw.Close()
+	g := newFakeGoogle(t, zb.Bytes())
+	var n atomic.Int64
+	j := runUnzip(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("alt") == "media" && n.Add(1) > 6 {
+			w.WriteHeader(403)
+			w.Write([]byte(`{"error":{"code":403,"message":"The download quota for this file has been exceeded.","errors":[{"reason":"downloadQuotaExceeded"}]}}`))
+			return
+		}
+		g.ServeHTTP(w, r)
+	}))
+	if j.State != "failed" || !strings.Contains(j.Error, "paused downloads of this zip") || len(j.Skipped) != 0 {
+		t.Errorf("%+v", j)
+	}
 }

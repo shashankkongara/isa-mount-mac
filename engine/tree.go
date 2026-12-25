@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Lister is the part of Drive the tree needs to read (an interface so tests can fake it).
@@ -20,6 +23,7 @@ type Writer interface {
 	Mkdir(ctx context.Context, parentID, name string) (*Node, error)
 	Move(ctx context.Context, id, oldParent, newParent, name string) (*Node, error)
 	Trash(ctx context.Context, id string) error
+	Contents(ctx context.Context, folderID string) ([]string, error)
 }
 
 // Backend is one Google account.
@@ -39,6 +43,9 @@ var (
 	errPerm      = errors.New("not allowed here")
 )
 
+// settle is how long Drive's folder listings may lag behind a change we made.
+const settle = 20 * time.Second
+
 // Tree caches folder listings and resolves paths to Nodes.
 // The mount root is virtual: one folder per configured Mount (or, with one
 // folder-like Mount, that Mount's contents directly).
@@ -49,11 +56,14 @@ type Tree struct {
 	top      []*Node
 	ttl      time.Duration
 
-	mu    sync.Mutex
-	dirs  map[string]*dirEntry
-	calls map[string]*dirCall
-	silly map[string]*Node // NFS "silly renames" (.nfsXXXX) of trashed open files
-	epoch time.Time        // last Refresh: folders report at least this modification time
+	mu     sync.Mutex
+	dirs   map[string]*dirEntry // by key(): an ID alone isn't enough, every account has a "root"
+	calls  map[string]*dirCall
+	silly  map[string]*Node // NFS "silly renames" (.nfsXXXX) of trashed open files
+	epoch  time.Time        // last Refresh: folders report at least this modification time
+	recent []change         // our own latest changes, which Drive's listings may not show yet
+
+	background chan struct{} // limits background refreshes
 
 	Listings atomic.Int64 // folder listings fetched from Drive (shown in /status)
 }
@@ -63,7 +73,8 @@ type dirEntry struct {
 	byName     map[string]*Node
 	fetched    time.Time
 	refreshing bool
-	gen        uint64 // bumped on every local change, so a stale refresh doesn't undo it
+	expired    bool      // Refresh was called: ask Drive before using it again
+	changed    time.Time // when its contents were last seen to change
 }
 
 type dirCall struct {
@@ -72,58 +83,74 @@ type dirCall struct {
 	err  error
 }
 
+// change is something we did to a folder's contents.
+type change struct {
+	at   time.Time
+	dir  string // key of the folder
+	node *Node
+	gone bool // node left the folder; otherwise it is there, as given
+}
+
 const rootID = "virtual:root"
 
 // A virtual empty file at the volume root asks Spotlight not to index it.
 var neverIndex = &Node{ID: "virtual:never_index", Name: ".metadata_never_index", MTime: time.Unix(0, 0)}
+
+func key(n *Node) string { return n.Acct + "/" + n.ID }
 
 // NewTree builds the tree. Each Mount names its account; "" means the first
 // (or only) account. Mounts of kind "file" must carry their metadata in m.node.
 func NewTree(backends map[string]*Backend, mounts []Mount, ttl time.Duration) *Tree {
 	now := time.Now()
 	t := &Tree{
-		backends: backends,
-		root:     &Node{ID: rootID, Name: "/", IsDir: true, MTime: now},
-		ttl:      ttl,
-		dirs:     map[string]*dirEntry{},
-		calls:    map[string]*dirCall{},
-		silly:    map[string]*Node{},
+		backends:   backends,
+		root:       &Node{ID: rootID, Name: "/", IsDir: true, MTime: now},
+		ttl:        ttl,
+		dirs:       map[string]*dirEntry{},
+		calls:      map[string]*dirCall{},
+		silly:      map[string]*Node{},
+		background: make(chan struct{}, 4),
 	}
-	for _, m := range mounts {
+	for i, m := range mounts {
 		name := safeFileName(m.Name)
 		if name == "" || m.ID == "" {
 			continue
 		}
+		n := &Node{ID: m.ID, IsDir: true, MTime: now}
 		if m.Kind == "file" {
 			if m.node == nil {
 				continue
 			}
-			n := *m.node
-			n.Name, n.Acct = name, m.Account
-			t.top = append(t.top, &n)
-			continue
+			c := *m.node
+			n = &c
 		}
-		t.top = append(t.top, &Node{ID: m.ID, Name: name, IsDir: true, MTime: now, Acct: m.Account})
+		n.Name, n.Acct = name, m.Account
+		n.Created = time.Unix(int64(i), 0) // items with the same name are numbered in the order they were added
+		t.top = append(t.top, n)
 	}
 	dedupe(t.top)
 	if len(t.top) == 1 && t.top[0].IsDir {
 		// One folder: show its contents directly at the mount root, so Finder
-		// shows e.g. "sai_drive" and its files, with no extra folder level.
+		// shows e.g. "Movies" and its files, with no extra folder level.
 		t.root = &Node{ID: t.top[0].ID, Name: "/", IsDir: true, MTime: now, Acct: t.top[0].Acct}
 		return t
 	}
-	kids := append(append([]*Node{}, t.top...), neverIndex)
-	de := &dirEntry{kids: kids, byName: map[string]*Node{}, fetched: now.Add(100 * 365 * 24 * time.Hour)}
+	t.dirs[key(t.root)] = newDirEntry(append(slices.Clone(t.top), neverIndex), now.Add(100*365*24*time.Hour))
+	return t
+}
+
+func newDirEntry(kids []*Node, fetched time.Time) *dirEntry {
+	de := &dirEntry{kids: kids, byName: make(map[string]*Node, len(kids)), fetched: fetched}
 	for _, k := range kids {
 		de.byName[k.Name] = k
 	}
-	t.dirs[rootID] = de
-	return t
+	return de
 }
 
 func (t *Tree) backend(acct string) *Backend { return t.backends[acct] }
 
-func (t *Tree) fetch(n *Node) (*dirEntry, error) {
+// fetch asks Drive for a folder's contents.
+func (t *Tree) fetch(n *Node) ([]*Node, error) {
 	b := t.backend(n.Acct)
 	if b == nil {
 		return nil, errNotFound
@@ -138,66 +165,168 @@ func (t *Tree) fetch(n *Node) (*dirEntry, error) {
 	for _, k := range kids {
 		k.Acct = n.Acct
 	}
-	if n.ID == t.root.ID {
+	return kids, nil
+}
+
+// listing makes a directory entry from what Drive returned. t.mu held.
+func (t *Tree) listing(n *Node, kids []*Node) *dirEntry {
+	kids = t.withOurChanges(key(n), kids)
+	dedupe(kids)
+	if key(n) == key(t.root) {
 		kids = append(kids, neverIndex)
 	}
-	de := &dirEntry{kids: kids, byName: make(map[string]*Node, len(kids)), fetched: time.Now()}
-	for _, k := range kids {
-		de.byName[k.Name] = k
+	return newDirEntry(kids, time.Now())
+}
+
+// withOurChanges applies what we did in the last moments to a listing that may
+// predate it, so a file just renamed or trashed doesn't jump back. t.mu held.
+func (t *Tree) withOurChanges(dir string, kids []*Node) []*Node {
+	for _, c := range t.recent {
+		if c.dir != dir || time.Since(c.at) > settle {
+			continue
+		}
+		i := slices.IndexFunc(kids, func(k *Node) bool { return k.ID == c.node.ID })
+		switch {
+		case c.gone && i >= 0:
+			kids = slices.Delete(kids, i, i+1)
+		case !c.gone && i >= 0:
+			kids[i].Name = c.node.Name
+		case !c.gone:
+			n := *c.node
+			kids = append(kids, &n)
+		}
 	}
-	return de, nil
+	return kids
+}
+
+// note records a change and applies it to the folder's cached listing. t.mu held.
+func (t *Tree) note(dir string, n *Node, gone bool) {
+	now := time.Now()
+	t.recent = slices.DeleteFunc(t.recent, func(c change) bool { return now.Sub(c.at) > settle })
+	t.recent = append(t.recent, change{at: now, dir: dir, node: n, gone: gone})
+	de := t.dirs[dir]
+	if de == nil {
+		return
+	}
+	kids := make([]*Node, 0, len(de.kids)+1)
+	for _, k := range de.kids {
+		if k.ID != n.ID {
+			kids = append(kids, k)
+		}
+	}
+	if !gone {
+		kids = append(kids, n)
+	}
+	upd := newDirEntry(kids, de.fetched)
+	upd.expired, upd.changed = de.expired, now
+	t.dirs[dir] = upd
 }
 
 func (t *Tree) dir(n *Node) (*dirEntry, error) {
+	k := key(n)
 	t.mu.Lock()
-	if de := t.dirs[n.ID]; de != nil {
-		if time.Since(de.fetched) > t.ttl && !de.refreshing {
-			de.refreshing = true
-			go t.refresh(n, de.gen)
-		}
+	old := t.dirs[k]
+	if old != nil && !old.expired {
+		t.refreshIfOld(n, old)
 		t.mu.Unlock()
-		return de, nil
+		return old, nil
 	}
-	if c := t.calls[n.ID]; c != nil {
+	if c := t.calls[k]; c != nil {
 		t.mu.Unlock()
 		<-c.done
 		return c.de, c.err
 	}
 	c := &dirCall{done: make(chan struct{})}
-	t.calls[n.ID] = c
+	t.calls[k] = c
+	epoch := t.epoch
 	t.mu.Unlock()
 
-	c.de, c.err = t.fetch(n)
+	kids, err := t.fetch(n)
+	c.err = err
 	t.mu.Lock()
-	delete(t.calls, n.ID)
-	if c.err == nil {
-		t.dirs[n.ID] = c.de
+	delete(t.calls, k)
+	switch {
+	case c.err == nil:
+		c.de = t.listing(n, kids)
+		t.replace(k, c.de)
+		c.de.expired = t.epoch != epoch // Refresh was called meanwhile: this may be too old
+	case old != nil && !errors.Is(c.err, errNotFound) && !isFatal(c.err):
+		// Can't reach Drive: what we had is better than an error.
+		log.Printf("listing %s: %v (showing the last one)", n.ID, c.err)
+		c.de, c.err = old, nil
 	}
 	t.mu.Unlock()
 	close(c.done)
 	return c.de, c.err
 }
 
-func (t *Tree) refresh(n *Node, gen uint64) {
-	de, err := t.fetch(n)
+// refreshIfOld starts a background refresh of a listing past its time. t.mu held.
+func (t *Tree) refreshIfOld(n *Node, de *dirEntry) {
+	if time.Since(de.fetched) > t.ttl && !de.refreshing {
+		de.refreshing = true
+		go t.refresh(n)
+	}
+}
+
+func (t *Tree) refresh(n *Node) {
+	t.background <- struct{}{}
+	kids, err := t.fetch(n)
+	<-t.background
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	old := t.dirs[n.ID]
+	k := key(n)
+	cur := t.dirs[k]
 	if err != nil {
 		log.Printf("refresh listing %s: %v", n.ID, err)
-		if old != nil {
-			old.refreshing = false
+		if cur != nil {
+			cur.refreshing = false
+			cur.fetched = time.Now().Add(-t.ttl / 2) // try again in a while, not on every look
 		}
 		return
 	}
-	if old != nil && old.gen != gen {
-		// Changed locally while listing: Drive's search index can lag a few
-		// seconds behind writes, so keep ours and list again next time.
-		old.refreshing = false
-		old.fetched = time.Time{}
+	if cur == nil || cur.expired {
+		return // Refresh was called meanwhile
+	}
+	t.replace(k, t.listing(n, kids))
+}
+
+// replace stores a new listing. When it differs from the last one, the folder's
+// modification time moves, which is how macOS learns to read it again. t.mu held.
+func (t *Tree) replace(k string, de *dirEntry) {
+	if old := t.dirs[k]; old != nil {
+		de.changed = old.changed
+		if !sameKids(old, de) {
+			de.changed = time.Now()
+		}
+	}
+	t.dirs[k] = de
+}
+
+func sameKids(a, b *dirEntry) bool {
+	if len(a.byName) != len(b.byName) {
+		return false
+	}
+	for name, x := range a.byName {
+		y := b.byName[name]
+		if y == nil || x.ID != y.ID || x.Size != y.Size || !x.MTime.Equal(y.MTime) {
+			return false
+		}
+	}
+	return true
+}
+
+// Poke refreshes a folder's listing in the background when it is old. macOS
+// asks for the date of an open folder now and then, but not for its contents
+// until that date moves; without this, new files wouldn't show up by themselves.
+func (t *Tree) Poke(n *Node) {
+	if n.ID == rootID {
 		return
 	}
-	t.dirs[n.ID] = de
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if de := t.dirs[key(n)]; de != nil && !de.expired {
+		t.refreshIfOld(n, de)
+	}
 }
 
 // Label is the name Finder shows for the mount: the item's own name when
@@ -210,7 +339,7 @@ func (t *Tree) Label() string {
 }
 
 func splitPath(path string) (dir, base string) {
-	path = strings.Trim(path, "/")
+	path = clean(path)
 	i := strings.LastIndex(path, "/")
 	if i < 0 {
 		return "", path
@@ -218,9 +347,12 @@ func splitPath(path string) (dir, base string) {
 	return path[:i], path[i+1:]
 }
 
+// clean drops the outer slashes and composes accented letters, as names in the tree are.
+func clean(path string) string { return norm.NFC.String(strings.Trim(path, "/")) }
+
 // Lookup resolves a slash-separated path.
 func (t *Tree) Lookup(path string) (*Node, error) {
-	path = strings.Trim(path, "/")
+	path = clean(path)
 	if path == "" {
 		return t.root, nil
 	}
@@ -239,9 +371,7 @@ func (t *Tree) Lookup(path string) (*Node, error) {
 		if err != nil {
 			return nil, err
 		}
-		t.mu.Lock()
 		n := de.byName[part]
-		t.mu.Unlock()
 		if n == nil {
 			return nil, errNotFound
 		}
@@ -263,16 +393,53 @@ func (t *Tree) Children(path string) ([]*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
 	return de.kids, nil
+}
+
+// Locate turns a chain of Drive IDs (a picked item, the folders below it, and
+// the file) into the path the mount shows it under. Names alone can't do that:
+// the mount changes names that clash or that a file system can't hold.
+func (t *Tree) Locate(acct string, ids []string) (string, error) {
+	if len(ids) == 0 {
+		return "", errNotFound
+	}
+	var cur *Node
+	path := ""
+	for _, n := range t.top {
+		if n.ID == ids[0] && n.Acct == acct {
+			cur = n
+			break
+		}
+	}
+	if cur == nil {
+		return "", errNotFound
+	}
+	if t.root.ID == rootID {
+		path = "/" + cur.Name
+	}
+	for _, id := range ids[1:] {
+		de, err := t.dir(cur)
+		if err != nil {
+			return "", err
+		}
+		i := slices.IndexFunc(de.kids, func(k *Node) bool { return k.ID == id })
+		if i < 0 {
+			return "", errNotFound
+		}
+		cur = de.kids[i]
+		path += "/" + cur.Name
+	}
+	if path == "" {
+		path = "/"
+	}
+	return path, nil
 }
 
 // ---- writes -------------------------------------------------------------------
 
 // Writable says whether a node lives in an account that may change files.
 func (t *Tree) Writable(n *Node) bool {
-	if n.ID == rootID || strings.HasPrefix(n.ID, "virtual:") {
+	if strings.HasPrefix(n.ID, "virtual:") {
 		return false
 	}
 	b := t.backend(n.Acct)
@@ -280,15 +447,7 @@ func (t *Tree) Writable(n *Node) bool {
 }
 
 func (t *Tree) isTop(n *Node) bool {
-	if n.ID == t.root.ID {
-		return true
-	}
-	for _, k := range t.top {
-		if k == n {
-			return true
-		}
-	}
-	return false
+	return key(n) == key(t.root) || slices.Contains(t.top, n)
 }
 
 // parentOf resolves the folder a path lives in; it must be a real Drive folder.
@@ -308,27 +467,6 @@ func (t *Tree) parentOf(path string) (*Node, *dirEntry, string, error) {
 	return p, de, base, nil
 }
 
-// edit replaces a listing's children under the lock.
-func (t *Tree) edit(de *dirEntry, fn func(kids []*Node) []*Node) {
-	kids := fn(append([]*Node{}, de.kids...))
-	de.kids = kids
-	de.byName = make(map[string]*Node, len(kids))
-	for _, k := range kids {
-		de.byName[k.Name] = k
-	}
-	de.gen++
-}
-
-func without(kids []*Node, n *Node) []*Node {
-	out := kids[:0]
-	for _, k := range kids {
-		if k != n {
-			out = append(out, k)
-		}
-	}
-	return out
-}
-
 func opCtx() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), 60*time.Second)
 }
@@ -345,10 +483,7 @@ func (t *Tree) Mkdir(path string) error {
 	if !t.Writable(p) {
 		return errReadOnly
 	}
-	t.mu.Lock()
-	exists := de.byName[base] != nil
-	t.mu.Unlock()
-	if exists {
+	if de.byName[base] != nil {
 		return errExists
 	}
 	ctx, cancel := opCtx()
@@ -359,9 +494,9 @@ func (t *Tree) Mkdir(path string) error {
 	}
 	n.Name, n.Acct = base, p.Acct
 	t.mu.Lock()
-	t.edit(de, func(k []*Node) []*Node { return append(k, n) })
+	t.note(key(p), n, false)
 	// A brand-new folder is empty: no need to ask Drive.
-	t.dirs[n.ID] = &dirEntry{byName: map[string]*Node{}, fetched: time.Now()}
+	t.dirs[key(n)] = newDirEntry(nil, time.Now())
 	t.mu.Unlock()
 	log.Printf("created folder %q", path)
 	return nil
@@ -373,7 +508,7 @@ func (t *Tree) Rename(from, to string) error {
 	if err != nil {
 		return err
 	}
-	op, ode, oldBase, err := t.parentOf(from)
+	op, _, oldBase, err := t.parentOf(from)
 	if err != nil {
 		return err
 	}
@@ -387,11 +522,11 @@ func (t *Tree) Rename(from, to string) error {
 	if strings.HasPrefix(newBase, ".nfs") {
 		// macOS's NFS client "deletes" an open file by renaming it to .nfsXXXX
 		// and removing it once closed. Trash it now and keep serving it.
-		if err := t.trash(n, ode); err != nil {
+		if err := t.trash(n, op); err != nil {
 			return err
 		}
 		t.mu.Lock()
-		t.silly[strings.Trim(to, "/")] = n
+		t.silly[clean(to)] = n
 		t.mu.Unlock()
 		return nil
 	}
@@ -411,27 +546,30 @@ func (t *Tree) Rename(from, to string) error {
 	if np.ID == op.ID && newBase == oldBase {
 		return nil
 	}
-	t.mu.Lock()
-	clash := nde.byName[newBase]
-	t.mu.Unlock()
-	if clash != nil && clash != n {
+	if clash := nde.byName[newBase]; clash != nil && clash.ID != n.ID {
 		return errExists // Drive allows duplicates; never silently replace a file
 	}
 	// A folder can't go inside itself.
-	if n.IsDir && strings.HasPrefix(strings.Trim(to, "/")+"/", strings.Trim(from, "/")+"/") {
+	if n.IsDir && strings.HasPrefix(clean(to)+"/", clean(from)+"/") {
 		return errPerm
+	}
+	name := newBase
+	if newBase == oldBase {
+		name = "" // only moved: Drive's own name may differ from the one shown here
 	}
 	ctx, cancel := opCtx()
 	defer cancel()
-	got, err := t.backend(n.Acct).W.Move(ctx, n.ID, op.ID, np.ID, newBase)
+	got, err := t.backend(n.Acct).W.Move(ctx, n.ID, op.ID, np.ID, name)
 	if err != nil {
 		return err
 	}
 	moved := *n
 	moved.Name, moved.MTime = newBase, got.MTime
 	t.mu.Lock()
-	t.edit(ode, func(k []*Node) []*Node { return without(k, n) })
-	t.edit(nde, func(k []*Node) []*Node { return append(k, &moved) })
+	if op.ID != np.ID {
+		t.note(key(op), n, true)
+	}
+	t.note(key(np), &moved, false)
 	t.mu.Unlock()
 	log.Printf("moved %q to %q", from, to)
 	return nil
@@ -439,10 +577,9 @@ func (t *Tree) Rename(from, to string) error {
 
 // Remove sends a file (or a folder, with dir=true) to Drive's trash.
 func (t *Tree) Remove(path string, dir bool) error {
-	key := strings.Trim(path, "/")
 	t.mu.Lock()
-	if t.silly[key] != nil {
-		delete(t.silly, key) // already in Drive's trash
+	if k := clean(path); t.silly[k] != nil {
+		delete(t.silly, k) // already in Drive's trash
 		t.mu.Unlock()
 		return nil
 	}
@@ -464,49 +601,78 @@ func (t *Tree) Remove(path string, dir bool) error {
 		return errReadOnly
 	}
 	if dir {
-		// rmdir must not throw away a folder that still has things in it
-		// (Finder and rm -r empty it first, one item at a time).
-		kids, err := t.dir(n)
+		empty, err := t.empty(n)
 		if err != nil {
 			return err
 		}
-		t.mu.Lock()
-		left := len(kids.kids)
-		t.mu.Unlock()
-		if left > 0 {
+		if !empty {
 			return errNotEmpty
 		}
 	}
-	_, de, _, err := t.parentOf(path)
+	p, _, _, err := t.parentOf(path)
 	if err != nil {
 		return err
 	}
-	return t.trash(n, de)
+	return t.trash(n, p)
 }
 
-func (t *Tree) trash(n *Node, parent *dirEntry) error {
+// empty asks Drive whether a folder really has nothing in it. rmdir must not
+// throw away a folder that still has things in it (Finder and rm -r empty it
+// first, one item at a time), and the cached listing isn't proof: it may be old,
+// and it leaves out Google Docs.
+func (t *Tree) empty(n *Node) (bool, error) {
+	de, err := t.dir(n)
+	if err != nil {
+		return false, err
+	}
+	if len(de.kids) > 0 {
+		return false, nil
+	}
+	ctx, cancel := opCtx()
+	defer cancel()
+	ids, err := t.backend(n.Acct).W.Contents(ctx, n.ID)
+	if err != nil {
+		return false, err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, id := range ids {
+		// What we just took out may still be listed for a few seconds.
+		if !slices.ContainsFunc(t.recent, func(c change) bool {
+			return c.gone && c.dir == key(n) && c.node.ID == id && time.Since(c.at) < settle
+		}) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func (t *Tree) trash(n, parent *Node) error {
 	ctx, cancel := opCtx()
 	defer cancel()
 	if err := t.backend(n.Acct).W.Trash(ctx, n.ID); err != nil {
 		return err
 	}
 	t.mu.Lock()
-	t.edit(parent, func(k []*Node) []*Node { return without(k, n) })
-	delete(t.dirs, n.ID)
+	t.note(key(parent), n, true)
+	delete(t.dirs, key(n))
 	t.mu.Unlock()
 	log.Printf("moved %q to Drive's trash", n.Name)
 	return nil
 }
 
-// Refresh forgets every cached listing, so the next look at any folder asks
-// Drive again. It also moves every folder's modification time forward: that is
-// how macOS (which caches folder contents itself) learns it must re-read them.
+// Refresh makes the next look at any folder ask Drive again. It also moves every
+// folder's modification time forward: that is how macOS (which caches folder
+// contents itself) learns it must re-read them.
 func (t *Tree) Refresh() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for id := range t.dirs {
-		if id != rootID {
-			delete(t.dirs, id)
+	for k, de := range t.dirs {
+		if k != "/"+rootID {
+			// A copy: readers may be looking at the old one.
+			c := *de
+			c.expired, c.refreshing = true, false
+			t.dirs[k] = &c
 		}
 	}
 	t.epoch = time.Now()
@@ -516,8 +682,12 @@ func (t *Tree) Refresh() {
 func (t *Tree) DirTime(n *Node) time.Time {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.epoch.After(n.MTime) {
-		return t.epoch
+	m := n.MTime
+	if t.epoch.After(m) {
+		m = t.epoch
 	}
-	return n.MTime
+	if de := t.dirs[key(n)]; de != nil && de.changed.After(m) {
+		m = de.changed
+	}
+	return m
 }

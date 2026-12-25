@@ -13,7 +13,7 @@ struct DriveItem: Identifiable, Hashable {
         guard let size else { return nil }
         return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
     }
-    func asMount(account: String) -> MountItem { MountItem(name: name, id: id, kind: kind, account: account) }
+    func asMount(account: String) -> MountItem { MountItem(name: name, driveID: id, kind: kind, account: account) }
 }
 
 /// Caches and refreshes the short-lived access token.
@@ -21,6 +21,7 @@ actor TokenProvider {
     private let clientID: String, clientSecret: String, refreshToken: String
     private var access: String?
     private var expiry = Date.distantPast
+    private var renewing: Task<GoogleAuth.Tokens, Error>?
 
     init(clientID: String, clientSecret: String, refreshToken: String) {
         self.clientID = clientID
@@ -35,9 +36,20 @@ actor TokenProvider {
 
     func token() async throws -> String {
         if let a = access, Date() < expiry { return a }
-        let t = try await GoogleAuth.refresh(clientID: clientID, clientSecret: clientSecret, refreshToken: refreshToken)
+        // Everyone who needs a token right now waits for the same request.
+        let task = renewing ?? Task { [clientID, clientSecret, refreshToken] in
+            try await GoogleAuth.refresh(clientID: clientID, clientSecret: clientSecret, refreshToken: refreshToken)
+        }
+        renewing = task
+        defer { renewing = nil }
+        let t = try await task.value
         seed(t.accessToken, expiresIn: t.expiresIn)
         return t.accessToken
+    }
+
+    /// Google turned this token down before its time.
+    func drop(_ token: String) {
+        if access == token { access = nil }
     }
 }
 
@@ -46,29 +58,98 @@ struct DriveAPI {
     static let folderMime = "application/vnd.google-apps.folder"
 
     enum APIError: LocalizedError {
-        case http(Int, String), notFolder, badLink
+        case http(Int, String, reason: String = ""), notFolder, badLink, uploadLost
         var errorDescription: String? {
             switch self {
-            case .http(let c, let m): return "Google Drive error \(c): \(m)"
+            case .http(let code, let message, let reason):
+                switch reason {
+                case "storageQuotaExceeded", "teamDriveFileLimitExceeded": return "This Google Drive is full."
+                case "uploadLimitExceeded", "dailyLimitExceeded": return "Google Drive's daily upload limit is reached. Try again tomorrow."
+                case "insufficientFilePermissions", "insufficientPermissions", "insufficientParentPermissions":
+                    return "This account isn't allowed to do that here."
+                default: break
+                }
+                if code == 404 { return "It's no longer on Google Drive, or this account can't open it." }
+                if code == 429 || reason.hasSuffix("RateLimitExceeded") || reason == "rateLimitExceeded" {
+                    return "Google is limiting requests right now. Try again in a minute."
+                }
+                return "Google Drive error \(code): \(message)"
             case .notFolder: return "That link is a Google Doc, Sheet or Slides file, which can't be shown in Finder."
             case .badLink: return "Couldn't find a folder ID in that link."
+            case .uploadLost: return "Google Drive lost track of the upload. Start it again."
             }
+        }
+
+        /// Google asks to try later, or had a problem of its own.
+        var passing: Bool {
+            guard case .http(let code, _, let reason) = self else { return false }
+            return code == 429 || code >= 500 || (code == 403 && ["rateLimitExceeded", "userRateLimitExceeded"].contains(reason))
+        }
+
+        init(_ code: Int, _ data: Data) {
+            let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            let e = obj["error"] as? [String: Any]
+            let reason = ((e?["errors"] as? [[String: Any]])?.first?["reason"] as? String) ?? ""
+            self = .http(code, (e?["message"] as? String) ?? "request failed", reason: reason)
         }
     }
 
-    private func get(_ path: String, _ query: [String: String]) async throws -> [String: Any] {
-        var c = URLComponents(string: "https://www.googleapis.com/drive/v3/" + path)!
+    /// Any Drive v3 call. `body` is sent as JSON.
+    @discardableResult
+    func call(_ method: String, _ path: String, _ query: [String: String] = [:],
+              body: [String: Any]? = nil) async throws -> [String: Any] {
+        var c = URLComponents(string: Google.api + "/drive/v3/" + path)!
         c.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        // URLComponents leaves "+" alone, and Google reads a bare "+" as a space.
+        c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         var req = URLRequest(url: c.url!)
-        req.setValue("Bearer \(try await tokens.token())", forHTTPHeaderField: "Authorization")
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        guard code == 200 else {
-            let msg = ((obj["error"] as? [String: Any])?["message"] as? String) ?? "request failed"
-            throw APIError.http(code, msg)
+        req.httpMethod = method
+        if let body {
+            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
-        return obj
+        let data = try await send(req, repeatable: method != "POST").0
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+
+    /// Sends a request with this account's sign-in and rides out short troubles: a
+    /// dropped connection, Google asking to slow down, a token that ended early.
+    /// A request that isn't `repeatable` (making a folder, a copy) is only sent again
+    /// when Google surely did nothing with it.
+    func send(_ request: URLRequest, repeatable: Bool) async throws -> (Data, HTTPURLResponse) {
+        var renewed = false
+        var attempt = 0
+        while true {
+            attempt += 1
+            let token = try await tokens.token()
+            var req = request
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            do {
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                guard let http = resp as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+                if (200..<300).contains(http.statusCode) { return (data, http) }
+                if http.statusCode == 401, !renewed {
+                    renewed = true
+                    await tokens.drop(token)
+                    continue
+                }
+                let error = APIError(http.statusCode, data)
+                guard error.passing, repeatable || http.statusCode < 500, attempt < 5 else { throw error }
+            } catch let e as URLError {
+                guard repeatable, e.code != .cancelled, attempt < 4 else { throw e }
+            }
+            try await Self.pause(attempt)
+        }
+    }
+
+    /// Waits before the next attempt, longer every time.
+    static func pause(_ attempt: Int) async throws {
+        let seconds = min(30, 0.5 * pow(2, Double(attempt - 1))) * Double.random(in: 1...1.5)
+        try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    }
+
+    private func get(_ path: String, _ query: [String: String]) async throws -> [String: Any] {
+        try await call("GET", path, query)
     }
 
     /// Follows nextPageToken and returns every element of `key`.

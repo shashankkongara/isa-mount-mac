@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -61,7 +62,9 @@ func (m *memDrive) Mkdir(_ context.Context, parent, name string) (*Node, error) 
 func (m *memDrive) Move(_ context.Context, id, oldP, newP, name string) (*Node, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.nodes[id].Name = name
+	if name != "" {
+		m.nodes[id].Name = name
+	}
 	m.parent[id] = newP
 	m.calls = append(m.calls, "move "+id+" "+oldP+">"+newP+" "+name)
 	n := *m.nodes[id]
@@ -74,6 +77,18 @@ func (m *memDrive) Trash(_ context.Context, id string) error {
 	delete(m.parent, id)
 	m.calls = append(m.calls, "trash "+id)
 	return nil
+}
+
+func (m *memDrive) Contents(_ context.Context, id string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []string
+	for k, p := range m.parent {
+		if p == id {
+			out = append(out, k)
+		}
+	}
+	return out, nil
 }
 
 func names(t *testing.T, tr *Tree, path string) string {
@@ -90,6 +105,7 @@ func names(t *testing.T, tr *Tree, path string) string {
 }
 
 func TestTreeWrites(t *testing.T) {
+	t.Parallel()
 	work := newMem([3]string{"a", "D1", "Movies/"}, [3]string{"m", "a", "film.mkv"}, [3]string{"b", "D1", "Old/"})
 	ro := newMem([3]string{"x", "F2", "clip.mp4"})
 	tr := NewTree(map[string]*Backend{
@@ -171,6 +187,7 @@ func TestTreeWrites(t *testing.T) {
 }
 
 func TestTreeSillyRename(t *testing.T) {
+	t.Parallel()
 	m := newMem([3]string{"v", "root", "movie.mkv"})
 	tr := NewTree(map[string]*Backend{"": {Lister: m, W: m, CanWrite: true}},
 		[]Mount{{Name: "My Drive", ID: "root", Kind: "my_drive"}}, time.Hour)
@@ -189,6 +206,7 @@ func TestTreeSillyRename(t *testing.T) {
 }
 
 func TestTreeFileItemAndAccounts(t *testing.T) {
+	t.Parallel()
 	a := newMem([3]string{"s1", "F1", "a.mkv"})
 	b := newMem([3]string{"s2", "F2", "b.mkv"})
 	tr := NewTree(map[string]*Backend{"A": {Lister: a}, "B": {Lister: b}}, []Mount{
@@ -214,6 +232,7 @@ func TestTreeFileItemAndAccounts(t *testing.T) {
 }
 
 func TestLoadConfigAccounts(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	t1, t2 := filepath.Join(dir, "a.json"), filepath.Join(dir, "b.json")
 	os.WriteFile(t1, []byte(`{"refresh_token":"r1"}`), 0o600)
@@ -237,6 +256,7 @@ func TestLoadConfigAccounts(t *testing.T) {
 
 // The Drive client sends the right REST calls for writes.
 func TestDriveWriteRequests(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var got []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -272,5 +292,41 @@ func TestDriveWriteRequests(t *testing.T) {
 		if !strings.Contains(all, want) {
 			t.Errorf("missing %s in\n%s", want, all)
 		}
+	}
+}
+
+// rmdir of a folder that only holds a Google Doc, which the drive doesn't show.
+func TestRmdirKeepsFolderWithHiddenDoc(t *testing.T) {
+	t.Parallel()
+	trashed := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "PATCH":
+			trashed = true
+			w.Write([]byte(`{"id":"f"}`))
+		case strings.Contains(r.URL.Query().Get("q"), "'top'"):
+			json.NewEncoder(w).Encode(map[string]any{"files": []any{map[string]string{"id": "f", "name": "Notes", "mimeType": folderMime}}})
+		default:
+			json.NewEncoder(w).Encode(map[string]any{"files": []any{map[string]string{"id": "d", "name": "Plan", "mimeType": "application/vnd.google-apps.document"}}})
+		}
+	}))
+	defer srv.Close()
+	d := &Drive{client: srv.Client(), apiBase: srv.URL}
+	tr := NewTree(map[string]*Backend{"": {Lister: d, W: d, CanWrite: true}}, []Mount{{Name: "top", ID: "top"}}, time.Hour)
+	if err := tr.Remove("/Notes", true); trashed || !errors.Is(err, errNotEmpty) {
+		t.Errorf("trashed %v, err %v", trashed, err)
+	}
+}
+
+// Moving a file keeps its name on Drive, which may differ from the one shown.
+func TestMoveKeepsDriveName(t *testing.T) {
+	t.Parallel()
+	m := newMem([3]string{"a", "D", "Film.mkv"}, [3]string{"b", "D", "Film.mkv"}, [3]string{"x", "D", "Sub/"})
+	tr := NewTree(map[string]*Backend{"": {Lister: m, W: m, CanWrite: true}}, []Mount{{Name: "D", ID: "D"}}, time.Hour)
+	if err := tr.Rename("/Film (2).mkv", "/Sub/Film (2).mkv"); err != nil {
+		t.Fatal(err)
+	}
+	if m.nodes["b"].Name != "Film.mkv" || m.parent["b"] != "x" {
+		t.Errorf("b is now %q in %q", m.nodes["b"].Name, m.parent["b"])
 	}
 }

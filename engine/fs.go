@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -99,6 +100,9 @@ func (g *gfs) fill(n *Node, st *fuse.Stat_t) {
 	}
 	t := fuse.NewTimespec(n.MTime)
 	st.Mtim, st.Ctim, st.Atim, st.Birthtim = t, t, t, t
+	if !n.Created.IsZero() && n.Created.Before(n.MTime) {
+		st.Birthtim = fuse.NewTimespec(n.Created)
+	}
 	if n.IsDir {
 		c := fuse.NewTimespec(g.tree.DirTime(n))
 		st.Mtim, st.Ctim = c, c
@@ -126,6 +130,9 @@ func (g *gfs) Getattr(path string, st *fuse.Stat_t, fh uint64) int {
 	n, err := g.tree.Lookup(path)
 	if err != nil {
 		return errno(err)
+	}
+	if n.IsDir {
+		g.tree.Poke(n)
 	}
 	g.fill(n, st)
 	return 0
@@ -417,28 +424,39 @@ func (g *gfs) okIfWritable(path string) int {
 func (g *gfs) Setxattr(path string, name string, value []byte, flags int) int {
 	return g.okIfWritable(path)
 }
-func (g *gfs) Removexattr(path string, name string) int  { return g.okIfWritable(path) }
-func (g *gfs) Chmod(path string, mode uint32) int        { return g.okIfWritable(path) }
-func (g *gfs) Chown(path string, uid, gid uint32) int    { return g.okIfWritable(path) }
+func (g *gfs) Removexattr(path string, name string) int   { return g.okIfWritable(path) }
+func (g *gfs) Chmod(path string, mode uint32) int         { return g.okIfWritable(path) }
+func (g *gfs) Chown(path string, uid, gid uint32) int     { return g.okIfWritable(path) }
 func (g *gfs) Utimens(path string, t []fuse.Timespec) int { return g.okIfWritable(path) }
 
 func mount(e *Engine, t *Tree, writable bool, mountpoint string, opts []string) bool {
 	label := t.Label()
 	host := fuse.NewFileSystemHost(newGFS(e, t, writable))
 	host.SetCapReaddirPlus(true)
-	onSignal(func() { host.Unmount() })
-	// nobrowse keeps Finder from listing the mount under Locations as a network
-	// server ("fuse-t"/"localhost"). Dragged into the sidebar Favorites it
-	// shows under the volume name (e.g. "sai_drive").
-	args := []string{"-o", "volname=" + label, "-o", "fsname=isamount", "-o", "nobrowse"}
+	onSignal(func() {
+		// Asked to stop while the mount is still being made, FUSE-T never comes back.
+		time.AfterFunc(5*time.Second, func() {
+			log.Printf("unmounting takes too long: forcing it")
+			forceUnmount(mountpoint)
+			os.Exit(0)
+		})
+		host.Unmount()
+	})
+	args := []string{"-o", "fsname=isamount"}
 	if !writable {
 		args = append(args, "-o", "ro")
 	}
-	// Use the app icon for the volume when running from inside ISA Mount.app.
-	if exe, err := os.Executable(); err == nil {
-		icon := filepath.Join(filepath.Dir(exe), "..", "Resources", "AppIcon.icns")
-		if _, err := os.Stat(icon); err == nil {
-			args = append(args, "-o", "iconpath="+filepath.Clean(icon))
+	if runtime.GOOS == "darwin" { // Linux, where the tests run, doesn't know these
+		// nobrowse keeps Finder from listing the mount under Locations as a network
+		// server ("fuse-t"/"localhost"). Dragged into the sidebar Favorites it
+		// shows under the volume name (e.g. "sai_drive").
+		args = append(args, "-o", "volname="+label, "-o", "nobrowse")
+		// Use the app icon for the volume when running from inside ISA Mount.app.
+		if exe, err := os.Executable(); err == nil {
+			icon := filepath.Join(filepath.Dir(exe), "..", "Resources", "AppIcon.icns")
+			if _, err := os.Stat(icon); err == nil {
+				args = append(args, "-o", "iconpath="+filepath.Clean(icon))
+			}
 		}
 	}
 	for _, o := range opts {

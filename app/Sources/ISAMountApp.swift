@@ -1,7 +1,9 @@
 import AppKit
 import SwiftUI
 
+#if !CHECKS // app/checks builds these files into a program of its own
 @main
+#endif
 struct ISAMountApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var state = AppState()
@@ -76,6 +78,10 @@ enum WindowOpener {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        MainActor.assumeIsolated { Themes.shared.applyMode() } // before the first window shows
+    }
+
     /// Opening the app yourself (Dock, Finder, Spotlight) shows the window in
     /// front; starting automatically at login stays quietly in the menu bar.
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -93,6 +99,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         MainActor.assumeIsolated { WindowOpener.show() }
         return false // handled
+    }
+
+    /// Uploads run in the app itself, so quitting would end them.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let left = MainActor.assumeIsolated { Uploads.shared.unfinished }
+        guard left > 0 else { return .terminateNow }
+        let a = NSAlert()
+        a.messageText = "Quit while \(left) upload\(left == 1 ? " is" : "s are") still running?"
+        a.informativeText = "What isn't finished won't be on Google Drive. The drive in Finder stays mounted either way."
+        a.addButton(withTitle: "Keep Uploading")
+        a.addButton(withTitle: "Quit")
+        NSApp.activate(ignoringOtherApps: true)
+        return a.runModal() == .alertFirstButtonReturn ? .terminateCancel : .terminateNow
     }
 
     /// Closing the window keeps ISA Mount running in the menu bar.

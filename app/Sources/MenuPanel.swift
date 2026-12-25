@@ -32,7 +32,7 @@ struct MenuPanel: View {
                         showWindow()
                         // With one account it's clear which; with several the window shows which one.
                         if state.authProblem, state.accounts.count == 1, let a = state.accounts.first {
-                            state.signIn(write: a.canWrite, again: a)
+                            state.signIn(again: a)
                         }
                     }
                     .controlSize(.small)
@@ -42,12 +42,21 @@ struct MenuPanel: View {
                 .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
             }
 
+            if let what = state.waitingFor {
+                Notice(text: "Your changes are saved. The drive picks them up when it's free: \(what).",
+                       action: "Restart now") { state.restartNow() }
+            }
+            if let p = state.lastProblem {
+                Notice(text: p, action: "Dismiss") { state.dismissProblem() }
+            }
+
             if !state.config.mounts.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(state.config.mounts) { m in
                         Button { state.openInFinder(m) } label: {
-                            Label(m.name, systemImage: m.symbol)
-                                .frame(maxWidth: .infinity, alignment: .leading).lineLimit(1)
+                            MountLabel(mount: m, owner: state.owner(m))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).padding(.vertical, 2).disabled(!state.mounted)
                     }
@@ -58,10 +67,10 @@ struct MenuPanel: View {
                 Divider()
                 Stat(label: "Download speed", value: String(format: "%.1f MB/s", state.speedMBs))
                 Stat(label: "Cache", value: String(format: "%.1f GB", Double(st.cache_mb) / 1024))
-                if let files = st.open_files, !files.isEmpty {
+                if !st.playing.isEmpty {
                     Text("Playing").font(.caption).foregroundStyle(.secondary).padding(.top, 2)
-                    ForEach(files) { f in
-                        Label(f.name, systemImage: "play.circle").lineLimit(1).truncationMode(.middle).font(.callout)
+                    ForEach(st.playing, id: \.self) { f in
+                        Label(f, systemImage: "play.circle").lineLimit(1).truncationMode(.middle).font(.callout)
                     }
                 }
             }
@@ -105,8 +114,11 @@ struct MenuPanel: View {
                 Button("Quit") { NSApp.terminate(nil) }.controlSize(.small)
             }
         }
+        .labelStyle(Aligned())
         .padding(14)
         .frame(width: 320)
+        .surface(.background)
+        .themed()
         .onAppear { browser.checkJobs() }
     }
 
@@ -118,6 +130,31 @@ struct MenuPanel: View {
         case 1: return state.accounts[0].email
         default: return "\(state.accounts.count) Google accounts"
         }
+    }
+}
+
+/// The symbols differ in width; this keeps the text after them in one line.
+private struct Aligned: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            configuration.icon.frame(width: 20)
+            configuration.title
+        }
+    }
+}
+
+private struct Notice: View {
+    let text: String
+    let action: String
+    let run: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+            Button(action, action: run).controlSize(.small)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
     }
 }
 

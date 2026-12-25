@@ -18,46 +18,69 @@ struct Shell: View {
             }
         }
         .onAppear { store.attach(state) }
+        .onChange(of: state.config.mounts) { store.placesChanged() }
+        .onChange(of: state.accounts) { store.placesChanged() }
+    }
+}
+
+/// A picked item, with its account when the name alone doesn't tell.
+struct MountLabel: View {
+    let mount: MountItem
+    let owner: String?
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(mount.name).lineLimit(1)
+                if let owner {
+                    Text(owner).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+            }
+        } icon: { Image(systemName: mount.symbol) }
     }
 }
 
 struct Sidebar: View {
     @EnvironmentObject var state: AppState
     @EnvironmentObject var store: BrowserStore
+    @Environment(\.palette) private var palette
 
     var body: some View {
         List(selection: Binding<Place?>(get: { store.location.place }, set: { if let p = $0 { store.go(p) } })) {
-            Section("Drives") {
-                ForEach(store.mounts) { m in
-                    Label(m.name, systemImage: m.symbol)
-                        .tag(Place.folder(m.id))
-                        .dropDestination(for: String.self) { ids, _ in
-                            store.move(ids: ids, into: m.id, name: m.name)
-                            return true
-                        }
+            Group {
+                Section("Drives") {
+                    ForEach(store.mounts) { m in
+                        MountLabel(mount: m, owner: state.owner(m))
+                            .tag(Place.folder(m.id))
+                            .dropDestination(for: String.self) { ids, _ in
+                                store.move(ids: ids, into: m)
+                                return true
+                            }
+                    }
+                    if store.mounts.isEmpty {
+                        Text("Nothing added yet").foregroundStyle(.secondary).font(.callout)
+                    }
                 }
-                if store.mounts.isEmpty {
-                    Text("Nothing added yet").foregroundStyle(.secondary).font(.callout)
+                ForEach(state.accounts) { a in
+                    Section(state.accounts.count > 1 ? a.email : "Library") {
+                        Label("Recent", systemImage: "clock").tag(Place.recent(a.id))
+                        Label("Starred", systemImage: "star").tag(Place.starred(a.id))
+                        Label("Trash", systemImage: "trash").tag(Place.trash(a.id))
+                    }
+                }
+                Section {
+                    Label("Accounts & Settings", systemImage: "gearshape").tag(Place.settings)
                 }
             }
-            ForEach(state.accounts) { a in
-                Section(state.accounts.count > 1 ? a.email : "Library") {
-                    Label("Recent", systemImage: "clock").tag(Place.recent(a.id))
-                    Label("Starred", systemImage: "star").tag(Place.starred(a.id))
-                    Label("Trash", systemImage: "trash").tag(Place.trash(a.id))
-                }
-            }
-            Section {
-                Label("Accounts & Settings", systemImage: "gearshape").tag(Place.settings)
-            }
+            .listItemTint(palette?.accent.color) // the icons; newer macOS takes no other tint here
         }
         .listStyle(.sidebar)
+        .surface(.sidebar)
         .safeAreaInset(edge: .bottom) {
             VStack(alignment: .leading, spacing: 3) {
                 Divider()
                 HStack(spacing: 6) {
                     Circle().fill(state.mounted ? .green : .orange).frame(width: 8, height: 8)
-                    Text(state.busy ?? (state.mounted ? "Mounted" : "Not mounted")).font(.callout)
+                    Text(state.stateText).font(.callout)
                     Spacer()
                     if state.speedMBs >= 0.5 {
                         Text(String(format: "%.0f MB/s", state.speedMBs)).font(.caption).monospacedDigit()
@@ -82,6 +105,7 @@ struct FileBrowserView: View {
                 UnzipBanner(store: store, job: j)
                 Divider()
             }
+            UploadBanner(uploads: .shared)
             HStack(spacing: 0) {
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -203,7 +227,7 @@ struct PathBar: View {
             .font(.callout)
             .padding(.horizontal, 8).padding(.vertical, 5)
         }
-        .background(.bar)
+        .surface(.bars, plain: .bar)
     }
 }
 
@@ -238,6 +262,8 @@ struct FileTable: View {
         } primaryAction: { ids in
             store.open(ids)
         }
+        .surface(.background)
+        .plainRows()
         .onDeleteCommand { store.trashSelection() }
     }
 }
@@ -339,7 +365,7 @@ struct FileGrid: View {
             }
             .padding(14)
         }
-        .background(Color(nsColor: .textBackgroundColor))
+        .surface(.background, plain: Color(nsColor: .textBackgroundColor))
         .contextMenu { FileMenu(store: store, ids: []) }
         .onDeleteCommand { store.trashSelection() }
     }
@@ -410,8 +436,8 @@ struct GridCell: View {
             Text(file.isFolder ? "Folder" : file.sizeText).font(.caption2).foregroundStyle(.secondary)
         }
         .padding(8)
-        .background(selected ? Color.accentColor.opacity(0.22) : Color.clear, in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).stroke(selected ? Color.accentColor : .clear, lineWidth: 1.5))
+        .background(.tint.opacity(selected ? 0.22 : 0), in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(.tint.opacity(selected ? 1 : 0), lineWidth: 1.5))
         .contentShape(Rectangle())
     }
 }
@@ -435,7 +461,7 @@ struct InfoPanel: View {
                             Label(f.isVideo ? "Play" : "Open", systemImage: f.isVideo ? "play.fill" : "arrow.up.forward.app")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .mainButton()
                     }
                     VStack(alignment: .leading, spacing: 7) {
                         row("Kind", f.kind)
@@ -462,7 +488,7 @@ struct InfoPanel: View {
                 .frame(maxWidth: .infinity).padding(.top, 60).padding(.horizontal, 14)
             }
         }
-        .background(.background)
+        .surface(.background, plain: .background)
     }
 
     private func row(_ label: String, _ value: String) -> some View {
@@ -493,18 +519,6 @@ struct StatusBar: View {
                 Text(store.statusText).foregroundStyle(.secondary)
             }
             Spacer()
-            ForEach(store.transfers) { t in
-                HStack(spacing: 5) {
-                    Image(systemName: t.failed == nil ? "arrow.up.circle" : "exclamationmark.circle")
-                        .foregroundStyle(t.failed == nil ? Color.accentColor : .red)
-                    Text(t.name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 140)
-                    if t.failed == nil {
-                        ProgressView(value: t.progress).frame(width: 60)
-                    } else {
-                        Button("Dismiss") { store.clearFailedTransfers() }.controlSize(.mini)
-                    }
-                }
-            }
             if !store.canWrite, store.account != nil {
                 Label("Read-only", systemImage: "lock").foregroundStyle(.secondary)
                     .help("Choose “Allow organising files…” under Accounts & Settings to rename, move and delete here.")
@@ -512,7 +526,7 @@ struct StatusBar: View {
         }
         .font(.callout)
         .padding(.horizontal, 12).padding(.vertical, 5)
-        .background(.bar)
+        .surface(.bars, plain: .bar)
     }
 }
 
@@ -560,6 +574,8 @@ struct PromptSheet: View {
         }
         .padding(18)
         .frame(width: 440)
+        .surface(.background)
+        .themed()
         .onAppear(perform: start)
     }
 
@@ -567,7 +583,7 @@ struct PromptSheet: View {
         HStack {
             Spacer()
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button(title, action: confirm).keyboardShortcut(.defaultAction).disabled(disabled)
+            Button(title, action: confirm).keyboardShortcut(.defaultAction).mainButton().disabled(disabled)
         }
     }
 
@@ -584,7 +600,7 @@ struct PromptSheet: View {
             List {
                 if m.path.isEmpty {
                     ForEach(store.mounts.filter { $0.account == store.account?.id || $0.account == nil }) { mt in
-                        folderRow(mt.name, symbol: mt.symbol) { m.path = [Crumb(id: mt.id, name: mt.name)]; loadFolders() }
+                        folderRow(mt.name, symbol: mt.symbol) { m.path = [Crumb(id: mt.driveID, name: mt.name)]; loadFolders() }
                     }
                 } else {
                     if m.folders.isEmpty && !m.loading { Text("No folders inside").foregroundStyle(.secondary) }
@@ -596,6 +612,7 @@ struct PromptSheet: View {
                     }
                 }
             }
+            .surface(.bars)
             .frame(height: 260)
             .clipShape(RoundedRectangle(cornerRadius: 7))
         }
@@ -693,6 +710,58 @@ struct BrowserCommands: Commands {
     }
 }
 
+/// Uploads under way, and those that didn't make it, across the top of the browser.
+struct UploadBanner: View {
+    @ObservedObject var uploads: Uploads
+
+    var body: some View {
+        if uploads.unfinished > 0 {
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.up.circle").font(.title2).foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text(uploads.totalFiles == 1 ? "Uploading “\(uploads.active[0].name)”" : "Uploading \(uploads.totalFiles) files")
+                            .font(.headline).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text(String(format: "%.0f%%", uploads.progress * 100)).font(.headline).monospacedDigit()
+                    }
+                    ProgressView(value: uploads.progress)
+                    Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+                Button("Stop") { uploads.cancelAll() }
+                    .help("Stop uploading. Files that already arrived stay on Google Drive.")
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(.tint.opacity(0.08))
+            Divider()
+        }
+        if let f = uploads.failed.first {
+            HStack {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text((uploads.failed.count == 1 ? "“\(f.name)” wasn't uploaded: "
+                      : "\(uploads.failed.count) uploads failed. “\(f.name)”: ") + (f.failure ?? ""))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                if !uploads.failed.allSatisfy(\.isFolder) { Button("Try Again") { uploads.retry() } }
+                Button("Dismiss") { uploads.clearFailed() }
+            }
+            .controlSize(.small)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(.orange.opacity(0.12))
+            Divider()
+        }
+    }
+
+    private var detail: String {
+        var parts = ["\(Fmt.size(uploads.sentBytes)) of \(Fmt.size(uploads.totalBytes))"]
+        if uploads.totalFiles > 1 {
+            parts.append("\(uploads.unfinished) to go")
+            if let now = uploads.active.first(where: { $0.state == .running }) { parts.append(now.name) }
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
 /// A running unzip, shown across the top of the browser.
 struct UnzipBanner: View {
     @ObservedObject var store: BrowserStore
@@ -700,7 +769,7 @@ struct UnzipBanner: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "doc.zipper").font(.title2).foregroundStyle(Color.accentColor)
+            Image(systemName: "doc.zipper").font(.title2).foregroundStyle(.tint)
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Text("Unzipping “\(job.zip)”").font(.headline).lineLimit(1).truncationMode(.middle)
@@ -721,7 +790,7 @@ struct UnzipBanner: View {
                 .help("Stop unzipping. Files already unpacked stay in the new folder.")
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(Color.accentColor.opacity(0.08))
+        .background(.tint.opacity(0.08))
     }
 
     private var detail: String {

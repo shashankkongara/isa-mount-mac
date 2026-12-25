@@ -40,28 +40,20 @@ enum BrowserPrompt: Identifiable {
     }
 }
 
-struct Transfer: Identifiable, Equatable {
-    let id = UUID()
-    let name: String
-    var progress = 0.0
-    var failed: String?
-}
-
-/// Something that can be undone with ⌘Z.
-private enum UndoOp {
-    case rename(id: String, old: String, new: String)
-    case move(ids: [String], from: String, to: String)
-    case trash(ids: [String])
-    case newFolder(id: String)
-
-    var label: String {
-        switch self {
-        case .rename: return "Rename"
-        case .move(let ids, _, _): return ids.count == 1 ? "Move" : "Move of \(ids.count) Items"
-        case .trash(let ids): return ids.count == 1 ? "Move to Trash" : "Trash of \(ids.count) Items"
-        case .newFolder: return "New Folder"
-        }
+/// Something that can be undone with ⌘Z, in the account it was done in.
+private struct UndoOp {
+    enum Step {
+        case rename(id: String, to: String)
+        case move(id: String, from: String, to: String)
+        case trash(id: String)
+        case restore(id: String)
     }
+
+    let account: String
+    let label: String
+    var steps: [Step] // what undoes it
+
+    static func count(_ n: Int, _ one: String, _ many: String) -> String { n == 1 ? one : many.replacingOccurrences(of: "#", with: "\(n)") }
 }
 
 @MainActor
@@ -85,12 +77,12 @@ final class BrowserStore: ObservableObject {
     @Published var messageIsError = false
     @Published var showInfo = false
     @Published var prompt: BrowserPrompt?
-    @Published var transfers: [Transfer] = []
     @Published private(set) var unzips: [UnzipJob] = [] // running unzips, from the engine
     @Published private(set) var canGoBack = false
     @Published private(set) var canGoForward = false
     @Published private(set) var undoLabel: String?
     @Published private(set) var cut: [DriveFile] = []
+    private var cutAccount: String?
     @Published var playerPath = UserDefaults.standard.string(forKey: "browser.player") ?? "" {
         didSet { UserDefaults.standard.set(playerPath, forKey: "browser.player") }
     }
@@ -101,7 +93,9 @@ final class BrowserStore: ObservableObject {
     private var forward: [BrowserLocation] = []
     private var undoStack: [UndoOp] = []
     private var loadID = 0
-    private var cutFrom: String?
+    private var selectAfterLoad: String?
+    private var loadProblem: String? // what the last load said, if it failed
+    private var refreshTask: Task<Void, Never>?
     private var rootIDs: [String: String] = [:] // account id -> My Drive's real folder ID
     private var cache: [BrowserLocation: [DriveFile]] = [:]
     private var watchingJobs = false
@@ -127,6 +121,7 @@ final class BrowserStore: ObservableObject {
         if let first = app.config.mounts.first(where: { $0.kind != "file" }) {
             go(.folder(first.id), record: false)
         }
+        Uploads.shared.arrived = { [weak self] file, folder in self?.uploaded(file, into: folder) }
         // Unzips keep running in the engine when this window or the app closes:
         // pick them up again, without announcing ones that ended earlier.
         Task {
@@ -238,10 +233,25 @@ final class BrowserStore: ObservableObject {
 
     var account: Account? {
         switch location.place {
-        case .folder: return app?.account(id: mount?.account)
+        case .folder: return mount.flatMap { app?.account(id: $0.account) }
         case .recent(let a), .starred(let a), .trash(let a): return app?.account(id: a)
         case .settings: return nil
         }
+    }
+
+    /// After items or accounts were added or removed: leave places that are gone.
+    func placesChanged() {
+        func exists(_ l: BrowserLocation) -> Bool {
+            switch l.place {
+            case .folder(let id): return app?.config.mounts.contains { $0.id == id } ?? false
+            case .recent(let a), .starred(let a), .trash(let a): return app?.accounts.contains { $0.id == a } ?? false
+            case .settings: return true
+            }
+        }
+        back.removeAll { !exists($0) }
+        forward.removeAll { !exists($0) }
+        updateHistoryFlags()
+        if !exists(location) { go(.settings, record: false) }
     }
 
     var api: DriveAPI? { account.flatMap { app?.api($0) } }
@@ -282,7 +292,7 @@ final class BrowserStore: ObservableObject {
     func go(_ place: Place, record: Bool = true) {
         var loc = BrowserLocation(place: place)
         if case .folder(let id) = place, let m = app?.config.mounts.first(where: { $0.id == id }) {
-            loc.crumbs = [Crumb(id: m.id, name: m.name)]
+            loc.crumbs = [Crumb(id: m.driveID, name: m.name)]
         }
         navigate(loc, record: record)
     }
@@ -292,6 +302,7 @@ final class BrowserStore: ObservableObject {
         if record, location.place != .settings || !back.isEmpty { back.append(location); forward = [] }
         location = loc
         selection = []
+        if messageIsError { message = nil }
         if !query.isEmpty { query = "" }
         updateHistoryFlags()
         load()
@@ -307,7 +318,7 @@ final class BrowserStore: ObservableObject {
             // From search, recent, starred: find where the folder lives, then go there.
             Task {
                 if let (m, chain) = await ancestry(of: f) {
-                    let crumbs = [Crumb(id: m.id, name: m.name)] + chain + [Crumb(id: f.folderID, name: f.name)]
+                    let crumbs = [Crumb(id: m.driveID, name: m.name)] + chain + [Crumb(id: f.folderID, name: f.name)]
                     navigate(BrowserLocation(place: .folder(m.id), crumbs: crumbs))
                 } else {
                     say("That folder isn't inside anything you've added to ISA Mount.", error: true)
@@ -323,9 +334,8 @@ final class BrowserStore: ObservableObject {
                 say("“\(f.name)” isn't inside anything you've added to ISA Mount.", error: true)
                 return
             }
-            navigate(BrowserLocation(place: .folder(m.id), crumbs: [Crumb(id: m.id, name: m.name)] + chain))
-            try? await Task.sleep(nanoseconds: 900_000_000)
-            selection = [f.id]
+            navigate(BrowserLocation(place: .folder(m.id), crumbs: [Crumb(id: m.driveID, name: m.name)] + chain))
+            selectAfterLoad = f.id
         }
     }
 
@@ -368,7 +378,13 @@ final class BrowserStore: ObservableObject {
 
     func load(force: Bool = false) {
         guard location.place != .settings else { items = []; rows = []; return }
-        guard let api else { items = []; rows = []; say("Sign in to see this.", error: true); return }
+        guard let api else {
+            items = []
+            rows = []
+            loadProblem = "Sign in to see this."
+            say(loadProblem!, error: true)
+            return
+        }
         loadID += 1
         let mine = loadID
         let loc = location
@@ -380,7 +396,7 @@ final class BrowserStore: ObservableObject {
             rows = []
         }
         loading = true
-        let driveId = mount?.kind == "shared_drive" ? mount?.id : nil
+        let driveId = mount?.kind == "shared_drive" ? mount?.driveID : nil
         Task {
             do {
                 let got: [DriveFile]
@@ -400,10 +416,14 @@ final class BrowserStore: ObservableObject {
                 cache[loc] = got
                 rebuild()
                 loading = false
-                if messageIsError { message = nil }
+                if let id = selectAfterLoad, got.contains(where: { $0.id == id }) { selection = [id] }
+                selectAfterLoad = nil
+                if message == loadProblem { message = nil } // other errors stay: a reload doesn't undo them
+                loadProblem = nil
             } catch {
                 guard mine == loadID else { return }
                 loading = false
+                loadProblem = error.localizedDescription
                 say(error.localizedDescription, error: true)
             }
         }
@@ -411,6 +431,7 @@ final class BrowserStore: ObservableObject {
 
     /// The Refresh button: reload this folder from Drive and make Finder's copy fresh too.
     func refresh() {
+        if messageIsError { message = nil }
         cache = [:]
         app?.refreshDrive()
         load(force: true)
@@ -445,6 +466,7 @@ final class BrowserStore: ObservableObject {
     func searchEverywhere() {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty, location.place != .settings else { return }
+        if messageIsError { message = nil }
         var loc = location
         loc.search = q
         if loc != location {
@@ -533,44 +555,43 @@ final class BrowserStore: ObservableObject {
         return Array(NSWorkspace.shared.urlsForApplications(toOpen: type).prefix(12))
     }
 
-    private static func safe(_ name: String) -> String { name.replacingOccurrences(of: "/", with: "／") }
-
-    private func base(of m: MountItem) -> URL {
-        let all = app?.config.mounts ?? []
-        let single = all.count == 1 && all[0].kind != "file"
-        return single ? Paths.mount : Paths.mount.appendingPathComponent(Self.safe(m.name))
-    }
-
     /// Where a Drive file sits inside ~/ISA Mount.
-    func localURL(for f: DriveFile) async -> URL? {
-        guard app?.mounted == true else {
+    func localURL(for file: DriveFile) async -> URL? {
+        guard app?.mounted == true, let acct = account else {
             say("The drive isn't mounted. Use Mount in the menu bar icon first.", error: true)
             return nil
         }
-        var url: URL
-        if isFolderView, let m = mount {
-            url = base(of: m)
-            for c in location.crumbs.dropFirst() { url.appendPathComponent(Self.safe(c.name)) }
-        } else if let (m, chain) = await ancestry(of: f) {
-            url = base(of: m)
-            for c in chain { url.appendPathComponent(Self.safe(c.name)) }
-        } else {
+        var f = file
+        var ids: [String]?
+        if f.isShortcut, !f.isFolder, let target = f.targetID {
+            // The drive has no shortcuts to files: use the file itself.
+            guard let real = try? await app?.api(acct)?.file(target) else {
+                say("The file “\(f.name)” points to is gone.", error: true)
+                return nil
+            }
+            f = real
+        } else if isFolderView, mount != nil {
+            ids = location.crumbs.map(\.id)
+        }
+        if ids == nil {
+            if app?.items(of: acct).contains(where: { $0.kind == "file" && $0.driveID == f.id }) == true {
+                ids = []
+            } else if let (m, chain) = await ancestry(of: f) {
+                ids = [m.driveID] + chain.map(\.id)
+            }
+        }
+        guard let folders = ids else {
             say("“\(f.name)” isn't inside anything you've added to ISA Mount, so it can't be opened. Add its folder under Accounts & Settings.", error: true)
             return nil
         }
-        url.appendPathComponent(Self.safe(f.name))
-        if !FileManager.default.fileExists(atPath: url.path) {
+        for attempt in 0..<4 {
             // The mounted drive may not have seen a recent change yet.
-            await Engine.refresh()
-            for _ in 0..<10 where !FileManager.default.fileExists(atPath: url.path) {
-                try? await Task.sleep(nanoseconds: 300_000_000)
-            }
+            if attempt == 1 { await Engine.refresh() }
+            if attempt > 1 { try? await Task.sleep(nanoseconds: 700_000_000) }
+            if let url = await Engine.locate(account: acct.id, ids: folders + [f.folderID]) { return url }
         }
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            say("Couldn't find “\(f.name)” in the mounted drive. Try Refresh.", error: true)
-            return nil
-        }
-        return url
+        say("Couldn't find “\(f.name)” in the mounted drive. Try Refresh.", error: true)
+        return nil
     }
 
     private func realRoot(_ acct: Account) async -> String? {
@@ -589,7 +610,7 @@ final class BrowserStore: ObservableObject {
         var cur = f.parents.first
         for _ in 0..<40 {
             guard let id = cur else { return nil }
-            if let m = mine.first(where: { $0.id == id || ($0.kind == "my_drive" && id == root) }) {
+            if let m = mine.first(where: { $0.driveID == id || ($0.kind == "my_drive" && id == root) }) {
                 return (m, chain.reversed())
             }
             guard let p = try? await api.file(id) else { return nil }
@@ -610,42 +631,70 @@ final class BrowserStore: ObservableObject {
         return api
     }
 
-    /// After any change: Finder's copy of the drive must notice too.
+    /// After any change: Finder's copy of the drive must notice too. Many changes in a
+    /// row, like uploads, are passed on together.
     private func changed() {
         cache = [:]
         cache[location] = items
-        app?.refreshDrive()
+        guard refreshTask == nil else { return }
+        refreshTask = Task {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            refreshTask = nil
+            app?.refreshDrive()
+        }
     }
 
-    private func push(_ op: UndoOp) {
-        undoStack.append(op)
+    private func push(_ label: String, _ steps: [UndoOp.Step]) {
+        guard !steps.isEmpty, let acct = account else { return }
+        undoStack.append(UndoOp(account: acct.id, label: label, steps: steps))
         if undoStack.count > 50 { undoStack.removeFirst() }
-        undoLabel = op.label
+        undoLabel = label
+    }
+
+    private static func countText(_ n: Int) -> String { "\(n) item\(n == 1 ? "" : "s")" }
+
+    /// Does something to each file until one fails, and returns those that worked.
+    private func each(_ files: [DriveFile], _ action: (DriveFile) async throws -> Void) async -> (done: [DriveFile], failure: String?) {
+        var done: [DriveFile] = []
+        for f in files {
+            do {
+                try await action(f)
+                done.append(f)
+            } catch { return (done, "“\(f.name)”: \(error.localizedDescription)") }
+        }
+        return (done, nil)
+    }
+
+    /// Reports how that went: `text` for what worked, and what stopped it.
+    private func report(_ text: String?, _ failure: String?) {
+        if let failure { say([text, failure].compactMap { $0 }.joined(separator: " "), error: true) } else if let text { say(text) }
     }
 
     func newFolder(named name: String) {
         let name = name.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty, let api = writable(), let parent = currentFolderID else { return }
+        let loc = location
         Task {
             do {
                 let f = try await api.makeFolder(name, in: parent)
-                items.append(f)
-                rebuild()
-                selection = [f.id]
-                push(.newFolder(id: f.id))
+                push("New Folder", [.trash(id: f.id)])
+                if location == loc {
+                    items.append(f)
+                    rebuild()
+                    selection = [f.id]
+                }
                 changed()
             } catch { say(error.localizedDescription, error: true) }
         }
     }
 
-    func rename(_ f: DriveFile, to name: String, record: Bool = true) {
+    func rename(_ f: DriveFile, to name: String) {
         let name = name.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty, name != f.name, let api = writable() else { return }
         Task {
             do {
-                let got = try await api.rename(f.id, to: name)
-                replace(got)
-                if record { push(.rename(id: f.id, old: f.name, new: name)) }
+                replace(try await api.rename(f.id, to: name))
+                push("Rename", [.rename(id: f.id, to: f.name)])
                 changed()
             } catch { say(error.localizedDescription, error: true) }
         }
@@ -654,39 +703,28 @@ final class BrowserStore: ObservableObject {
     /// Replaces text in the names of several files at once.
     func batchRename(_ files: [DriveFile], find: String, with replacement: String) {
         guard !find.isEmpty, let api = writable() else { return }
+        func renamed(_ f: DriveFile) -> String {
+            f.name.replacingOccurrences(of: find, with: replacement, options: .caseInsensitive)
+        }
+        let todo = files.filter { renamed($0) != $0.name && !renamed($0).trimmingCharacters(in: .whitespaces).isEmpty }
         Task {
-            var done = 0
-            for f in files {
-                let new = f.name.replacingOccurrences(of: find, with: replacement, options: .caseInsensitive)
-                guard new != f.name, !new.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
-                do {
-                    replace(try await api.rename(f.id, to: new))
-                    push(.rename(id: f.id, old: f.name, new: new))
-                    done += 1
-                } catch { say(error.localizedDescription, error: true); break }
-            }
+            let (done, failure) = await each(todo) { replace(try await api.rename($0.id, to: renamed($0))) }
+            push(UndoOp.count(done.count, "Rename", "Rename of # Items"), done.map { .rename(id: $0.id, to: $0.name) })
             changed()
-            if done > 0 { say("Renamed \(done) item\(done == 1 ? "" : "s")") }
+            report(done.isEmpty ? nil : "Renamed \(Self.countText(done.count)).", failure)
         }
     }
 
     func trash(_ files: [DriveFile]) {
         guard !files.isEmpty, !inTrash, let api = writable() else { return }
         Task {
-            var done: [String] = []
-            for f in files {
-                do {
-                    _ = try await api.setTrashed(f.id, true)
-                    done.append(f.id)
-                } catch { say("\(f.name): \(error.localizedDescription)", error: true); break }
-            }
-            items.removeAll { done.contains($0.id) }
+            let (done, failure) = await each(files) { _ = try await api.setTrashed($0.id, true) }
+            let gone = Set(done.map(\.id))
+            items.removeAll { gone.contains($0.id) }
             rebuild()
-            if !done.isEmpty {
-                push(.trash(ids: done))
-                say("Moved \(done.count) item\(done.count == 1 ? "" : "s") to Drive's trash. Press ⌘Z to undo.")
-            }
+            push(UndoOp.count(done.count, "Move to Trash", "Trash of # Items"), done.map { .restore(id: $0.id) })
             changed()
+            report(done.isEmpty ? nil : "Moved \(Self.countText(done.count)) to Drive's trash. Press ⌘Z to undo.", failure)
         }
     }
 
@@ -695,15 +733,12 @@ final class BrowserStore: ObservableObject {
     func restore(_ files: [DriveFile]) {
         guard let api = writable() else { return }
         Task {
-            for f in files {
-                do {
-                    _ = try await api.setTrashed(f.id, false)
-                    items.removeAll { $0.id == f.id }
-                } catch { say(error.localizedDescription, error: true); break }
-            }
+            let (done, failure) = await each(files) { _ = try await api.setTrashed($0.id, false) }
+            let back = Set(done.map(\.id))
+            items.removeAll { back.contains($0.id) }
             rebuild()
             changed()
-            say("Restored \(files.count) item\(files.count == 1 ? "" : "s")")
+            report(done.isEmpty ? nil : "Restored \(Self.countText(done.count)).", failure)
         }
     }
 
@@ -711,27 +746,27 @@ final class BrowserStore: ObservableObject {
         guard let api = writable() else { return }
         let on = !files.allSatisfy(\.starred)
         Task {
-            for f in files {
-                if let got = try? await api.setStarred(f.id, on) { replace(got) }
-            }
+            let (done, failure) = await each(files) { replace(try await api.setStarred($0.id, on)) }
             if case .starred = location.place, !on {
-                items.removeAll { f in files.contains { $0.id == f.id } }
+                let gone = Set(done.map(\.id))
+                items.removeAll { gone.contains($0.id) }
                 rebuild()
             }
+            report(nil, failure)
         }
     }
 
     func duplicate(_ files: [DriveFile]) {
         guard let api = writable() else { return }
+        let loc = location
         Task {
-            for f in files where !f.isFolder {
-                do {
-                    let got = try await api.duplicate(f)
-                    if isFolderView { items.append(got) }
-                } catch { say(error.localizedDescription, error: true); break }
+            let (_, failure) = await each(files.filter { !$0.isFolder }) {
+                let got = try await api.duplicate($0)
+                if isFolderView, location == loc { items.append(got) }
             }
             rebuild()
             changed()
+            report(nil, failure)
         }
     }
 
@@ -744,64 +779,75 @@ final class BrowserStore: ObservableObject {
         move(files, into: folderID, name: name)
     }
 
-    func move(_ files: [DriveFile], into folderID: String, name: String, record: Bool = true) {
+    /// A drag onto a drive in the sidebar, which may be another account's.
+    func move(ids: [String], into m: MountItem) {
+        guard app?.account(id: m.account)?.id == account?.id else {
+            say("“\(m.name)” belongs to another Google account. Google doesn't allow moving files between accounts.", error: true)
+            return
+        }
+        move(ids: ids, into: m.driveID, name: m.name)
+    }
+
+    func move(_ files: [DriveFile], into folderID: String, name: String, reload: Bool = false) {
         guard !files.isEmpty, let api = writable(), let acct = account else { return }
         Task {
             let dest = folderID == "root" ? (await realRoot(acct) ?? folderID) : folderID
-            var moved: [String] = []
-            var from: String?
-            for f in files {
-                guard let src = f.parents.first, src != dest, f.id != dest else { continue }
-                do {
-                    _ = try await api.move(f.id, from: src, to: dest)
-                    moved.append(f.id)
-                    from = src
-                } catch { say("\(f.name): \(error.localizedDescription)", error: true); break }
+            let todo = files.filter { !$0.parents.isEmpty && $0.parents[0] != dest && $0.id != dest }
+            let (done, failure) = await each(todo) { _ = try await api.move($0.id, from: $0.parents[0], to: dest) }
+            push(UndoOp.count(done.count, "Move", "Move of # Items"), done.map { .move(id: $0.id, from: dest, to: $0.parents[0]) })
+            if isFolderView, currentFolderID != folderID {
+                let gone = Set(done.map(\.id))
+                items.removeAll { gone.contains($0.id) }
+                rebuild()
             }
-            if isFolderView { items.removeAll { moved.contains($0.id) } }
-            rebuild()
-            if !moved.isEmpty {
-                if record, let from { push(.move(ids: moved, from: from, to: dest)) }
-                say("Moved \(moved.count) item\(moved.count == 1 ? "" : "s") to “\(name)”. Press ⌘Z to undo.")
-                changed()
-            }
+            changed()
+            if reload { load(force: true) }
+            report(done.isEmpty ? nil : "Moved \(Self.countText(done.count)) to “\(name)”. Press ⌘Z to undo.", failure)
         }
     }
 
     func cutSelection() {
         cut = selected
-        cutFrom = currentFolderID
-        if !cut.isEmpty { say("\(cut.count) item\(cut.count == 1 ? "" : "s") ready to move. Open the destination and press ⇧⌘V.") }
+        cutAccount = account?.id
+        if !cut.isEmpty { say("\(Self.countText(cut.count)) ready to move. Open the destination and press ⇧⌘V.") }
     }
 
     func paste() {
         guard !cut.isEmpty, let dest = currentFolderID else { return }
+        guard cutAccount == account?.id else {
+            say("Google doesn't allow moving files between accounts.", error: true)
+            return
+        }
         let files = cut
         cut = []
-        move(files, into: dest, name: location.crumbs.last?.name ?? "this folder")
-        Task {
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
-            load(force: true)
-        }
+        move(files, into: dest, name: location.crumbs.last?.name ?? "this folder", reload: true)
     }
 
     func undo() {
-        guard let op = undoStack.popLast(), let api = writable() else { return }
+        guard var op = undoStack.popLast() else { return }
         undoLabel = undoStack.last?.label
+        guard let acct = app?.accounts.first(where: { $0.id == op.account }), let api = app?.api(acct) else {
+            say("That account isn't signed in any more, so “\(op.label)” can't be undone.", error: true)
+            return
+        }
         Task {
             do {
-                switch op {
-                case .rename(let id, let old, _): _ = try await api.rename(id, to: old)
-                case .move(let ids, let from, let to):
-                    for id in ids { _ = try await api.move(id, from: to, to: from) }
-                case .trash(let ids):
-                    for id in ids { _ = try await api.setTrashed(id, false) }
-                case .newFolder(let id): _ = try await api.setTrashed(id, true)
+                while let step = op.steps.last {
+                    switch step {
+                    case .rename(let id, let name): _ = try await api.rename(id, to: name)
+                    case .move(let id, let from, let to): _ = try await api.move(id, from: from, to: to)
+                    case .trash(let id): _ = try await api.setTrashed(id, true)
+                    case .restore(let id): _ = try await api.setTrashed(id, false)
+                    }
+                    op.steps.removeLast()
                 }
                 say("Undid \(op.label)")
-            } catch { say("Couldn't undo: \(error.localizedDescription)", error: true) }
-            cache = [:]
-            app?.refreshDrive()
+            } catch {
+                undoStack.append(op) // what is left of it can be tried again
+                undoLabel = op.label
+                say("Couldn't undo: \(error.localizedDescription)", error: true)
+            }
+            changed()
             load(force: true)
         }
     }
@@ -813,48 +859,25 @@ final class BrowserStore: ObservableObject {
 
     // MARK: - Uploading
 
-    /// Uploads files dropped from Finder into the folder on screen.
+    /// Uploads files and folders dropped from Finder into the folder on screen.
     func upload(_ urls: [URL]) {
-        guard let api = writable(), let parent = currentFolderID else {
-            if currentFolderID == nil { say("Open a folder first, then drop files into it.", error: true) }
+        guard currentFolderID != nil else {
+            say("Open a folder first, then drop files into it.", error: true)
             return
         }
-        let files = urls.filter { u in
-            var isDir: ObjCBool = false
-            return u.isFileURL && FileManager.default.fileExists(atPath: u.path, isDirectory: &isDir) && !isDir.boolValue
-                && !u.path.hasPrefix(Paths.mount.path + "/")
-        }
+        guard let api = writable(), let parent = currentFolderID else { return }
+        let files = urls.filter { $0.isFileURL && !$0.path.hasPrefix(Paths.mount.path + "/") }
         guard !files.isEmpty else {
-            say("Drop files here to upload them. Folders can't be uploaded yet.", error: true)
+            say("That is already on Google Drive.", error: true)
             return
         }
-        let loc = location
-        for u in files {
-            let t = Transfer(name: u.lastPathComponent)
-            transfers.append(t)
-            Task {
-                do {
-                    let got = try await api.upload(u, to: parent) { p in
-                        Task { @MainActor in self.setProgress(t.id, p) }
-                    }
-                    transfers.removeAll { $0.id == t.id }
-                    if location == loc { items.append(got); rebuild() }
-                    changed()
-                    say("Uploaded “\(got.name)”")
-                } catch {
-                    if let i = transfers.firstIndex(where: { $0.id == t.id }) {
-                        transfers[i].failed = error.localizedDescription
-                    }
-                    say("Upload of “\(u.lastPathComponent)” failed: \(error.localizedDescription)", error: true)
-                }
-            }
-        }
+        Uploads.shared.add(files, to: parent, api: api)
     }
 
-    private func setProgress(_ id: UUID, _ p: Double) {
-        guard let i = transfers.firstIndex(where: { $0.id == id }), p - transfers[i].progress >= 0.01 || p >= 1 else { return }
-        transfers[i].progress = p
+    private func uploaded(_ f: DriveFile, into folder: String) {
+        let here = currentFolderID == folder
+        if here, !items.contains(where: { $0.id == f.id }) { items.append(f); rebuild() }
+        changed()
+        if !f.isFolder { say("Uploaded “\(f.name)”") }
     }
-
-    func clearFailedTransfers() { transfers.removeAll { $0.failed != nil } }
 }
