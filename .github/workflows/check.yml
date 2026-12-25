@@ -63,7 +63,7 @@ jobs:
 
   use:
     name: Mac app in use
-    runs-on: macos-15
+    runs-on: macos-26 # the other job has the oldest macOS the app supports
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
