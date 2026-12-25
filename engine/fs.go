@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,8 @@ type gfs struct {
 	junkFiles map[string]*junkFile
 	junkFh    map[uint64]string
 	junkBytes int
+
+	ready func() // called once the drive is mounted
 }
 
 type junkFile struct {
@@ -76,6 +79,12 @@ func errno(err error) int {
 	return -fuse.EIO
 }
 
+func (g *gfs) Init() {
+	if g.ready != nil {
+		g.ready()
+	}
+}
+
 // macOS probes lots of metadata files that never exist on Drive.
 func junk(path string) bool {
 	base := path[strings.LastIndex(path, "/")+1:]
@@ -99,6 +108,9 @@ func (g *gfs) fill(n *Node, st *fuse.Stat_t) {
 	}
 	t := fuse.NewTimespec(n.MTime)
 	st.Mtim, st.Ctim, st.Atim, st.Birthtim = t, t, t, t
+	if !n.Created.IsZero() && n.Created.Before(n.MTime) {
+		st.Birthtim = fuse.NewTimespec(n.Created)
+	}
 	if n.IsDir {
 		c := fuse.NewTimespec(g.tree.DirTime(n))
 		st.Mtim, st.Ctim = c, c
@@ -126,6 +138,9 @@ func (g *gfs) Getattr(path string, st *fuse.Stat_t, fh uint64) int {
 	n, err := g.tree.Lookup(path)
 	if err != nil {
 		return errno(err)
+	}
+	if n.IsDir {
+		g.tree.Poke(n)
 	}
 	g.fill(n, st)
 	return 0
@@ -417,28 +432,33 @@ func (g *gfs) okIfWritable(path string) int {
 func (g *gfs) Setxattr(path string, name string, value []byte, flags int) int {
 	return g.okIfWritable(path)
 }
-func (g *gfs) Removexattr(path string, name string) int  { return g.okIfWritable(path) }
-func (g *gfs) Chmod(path string, mode uint32) int        { return g.okIfWritable(path) }
-func (g *gfs) Chown(path string, uid, gid uint32) int    { return g.okIfWritable(path) }
+func (g *gfs) Removexattr(path string, name string) int   { return g.okIfWritable(path) }
+func (g *gfs) Chmod(path string, mode uint32) int         { return g.okIfWritable(path) }
+func (g *gfs) Chown(path string, uid, gid uint32) int     { return g.okIfWritable(path) }
 func (g *gfs) Utimens(path string, t []fuse.Timespec) int { return g.okIfWritable(path) }
 
-func mount(e *Engine, t *Tree, writable bool, mountpoint string, opts []string) bool {
+func mount(e *Engine, t *Tree, writable bool, mountpoint string, opts []string, ready func()) bool {
 	label := t.Label()
-	host := fuse.NewFileSystemHost(newGFS(e, t, writable))
+	g := newGFS(e, t, writable)
+	g.ready = ready
+	host := fuse.NewFileSystemHost(g)
 	host.SetCapReaddirPlus(true)
 	onSignal(func() { host.Unmount() })
-	// nobrowse keeps Finder from listing the mount under Locations as a network
-	// server ("fuse-t"/"localhost"). Dragged into the sidebar Favorites it
-	// shows under the volume name (e.g. "sai_drive").
-	args := []string{"-o", "volname=" + label, "-o", "fsname=isamount", "-o", "nobrowse"}
+	args := []string{"-o", "fsname=isamount"}
 	if !writable {
 		args = append(args, "-o", "ro")
 	}
-	// Use the app icon for the volume when running from inside ISA Mount.app.
-	if exe, err := os.Executable(); err == nil {
-		icon := filepath.Join(filepath.Dir(exe), "..", "Resources", "AppIcon.icns")
-		if _, err := os.Stat(icon); err == nil {
-			args = append(args, "-o", "iconpath="+filepath.Clean(icon))
+	if runtime.GOOS == "darwin" { // Linux, where the tests run, doesn't know these
+		// nobrowse keeps Finder from listing the mount under Locations as a network
+		// server ("fuse-t"/"localhost"). Dragged into the sidebar Favorites it
+		// shows under the volume name (e.g. "sai_drive").
+		args = append(args, "-o", "volname="+label, "-o", "nobrowse")
+		// Use the app icon for the volume when running from inside ISA Mount.app.
+		if exe, err := os.Executable(); err == nil {
+			icon := filepath.Join(filepath.Dir(exe), "..", "Resources", "AppIcon.icns")
+			if _, err := os.Stat(icon); err == nil {
+				args = append(args, "-o", "iconpath="+filepath.Clean(icon))
+			}
 		}
 	}
 	for _, o := range opts {

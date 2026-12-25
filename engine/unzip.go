@@ -10,6 +10,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"compress/flate"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -19,7 +20,10 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
+	"os/exec"
 	"path"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,7 +38,7 @@ const (
 	zipChunk    = 8 << 20 // bytes per range request
 	zipAhead    = 3       // chunks fetched ahead of the reader
 	zipKeep     = 16      // chunks kept in memory (128 MB)
-	uploadChunk = 16 << 20
+	uploadChunk = 32 << 20
 )
 
 // remoteFile is an io.ReaderAt over a Drive file. It fetches fixed chunks and
@@ -65,6 +69,12 @@ func newZipSource(ctx context.Context, d remoteFile, id string, size int64) *zip
 	return &zipSource{ctx: ctx, d: d, id: id, size: size, chunks: map[int64]*zipChunkData{}}
 }
 
+// downloadError is Google failing to deliver the zip, as opposed to something
+// wrong inside it: the job stops instead of skipping one file after another.
+type downloadError struct{ error }
+
+func (e *downloadError) Unwrap() error { return e.error }
+
 func (z *zipSource) ReadAt(p []byte, off int64) (int, error) {
 	if off >= z.size {
 		return 0, io.EOF
@@ -82,7 +92,7 @@ func (z *zipSource) ReadAt(p []byte, off int64) (int, error) {
 			z.mu.Lock()
 			delete(z.chunks, idx) // let a later read try again
 			z.mu.Unlock()
-			return n, c.err
+			return n, &downloadError{c.err}
 		}
 		k := copy(p[n:], c.data[off-idx*zipChunk:])
 		n += k
@@ -143,35 +153,57 @@ func (z *zipSource) start(idx int64) *zipChunkData {
 func (z *zipSource) fetch(off, n int64) ([]byte, error) {
 	var last error
 	for attempt := 0; attempt < 8; attempt++ {
-		if attempt > 0 {
-			backoff(attempt, last)
-		}
-		if z.ctx.Err() != nil {
+		if attempt > 0 && backoffCtx(z.ctx, attempt, last) != nil {
 			return nil, z.ctx.Err()
 		}
-		resp, err := z.d.Range(z.ctx, z.id, off, n)
-		if err != nil {
-			last = err
-			if isFatal(err) {
-				return nil, err
-			}
-			continue
-		}
-		buf := make([]byte, n)
-		_, err = io.ReadFull(resp.Body, buf)
-		resp.Body.Close()
+		buf, err := z.fetchOnce(off, n)
 		if err == nil {
 			return buf, nil
 		}
-		last = err
+		if last = err; isFatal(err) || z.ctx.Err() != nil {
+			return nil, err
+		}
 	}
 	return nil, last
 }
+
+func (z *zipSource) fetchOnce(off, n int64) ([]byte, error) {
+	ctx, cancel := context.WithCancel(z.ctx)
+	defer cancel()
+	// A connection that goes silent (sleep, a network change) would hang here for minutes.
+	stalled := time.AfterFunc(stallTime, cancel)
+	defer stalled.Stop()
+	resp, err := z.d.Range(ctx, z.id, off, n)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if total := contentTotal(resp); total >= 0 && total != z.size {
+		return nil, errChanged
+	}
+	buf := make([]byte, n)
+	for got := 0; got < len(buf); {
+		m, err := resp.Body.Read(buf[got:])
+		if got += m; m > 0 {
+			stalled.Reset(stallTime)
+		}
+		if err != nil && got < len(buf) {
+			if err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
+	}
+	return buf, nil
+}
+
+const stallTime = 30 * time.Second
 
 // ---- uploading ------------------------------------------------------------------
 
 // Upload creates a file named name in parentID from r (exactly size bytes),
 // using Drive's resumable upload so a dropped connection only resends a chunk.
+// Errors from r come back unchanged, and then no file is created.
 func (d *Drive) Upload(ctx context.Context, parentID, name string, size int64, mtime time.Time, r io.Reader, progress func(int64)) (*Node, error) {
 	parentID, err := d.realID(ctx, parentID)
 	if err != nil {
@@ -188,8 +220,8 @@ func (d *Drive) Upload(ctx context.Context, parentID, name string, size int64, m
 	var session string
 	var last error
 	for attempt := 0; attempt < 6 && session == ""; attempt++ {
-		if attempt > 0 {
-			backoff(attempt, last)
+		if attempt > 0 && backoffCtx(ctx, attempt, last) != nil {
+			return nil, ctx.Err()
 		}
 		req, _ := http.NewRequestWithContext(ctx, "POST", initURL, bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json; charset=utf-8")
@@ -224,8 +256,17 @@ func (d *Drive) Upload(ctx context.Context, parentID, name string, size int64, m
 	for sent < size || size == 0 {
 		want := min(int64(len(buf)), size-sent)
 		n, err := io.ReadFull(r, buf[:want])
-		if err != nil && int64(n) < want {
-			return nil, &entryError{fmt.Sprintf("can't read it from the zip: %v", err)}
+		if err == nil && sent+int64(n) == size {
+			// The end of the data comes with its checksum: look at it before the last
+			// chunk goes out, because that chunk is what makes the file appear on Drive.
+			if _, end := io.ReadFull(r, make([]byte, 1)); end != io.EOF {
+				if err = end; end == nil {
+					err = errTooLong
+				}
+			}
+		}
+		if err != nil {
+			return nil, err
 		}
 		chunk, start := buf[:n], sent
 		needStatus := false
@@ -242,10 +283,9 @@ func (d *Drive) Upload(ctx context.Context, parentID, name string, size int64, m
 				if isFatal(err) || ctx.Err() != nil {
 					return nil, err
 				}
-				if retries++; retries > 12 {
+				if retries++; retries > 12 || backoffCtx(ctx, min(retries, 5), err) != nil {
 					return nil, err
 				}
-				backoff(min(retries, 5), err)
 				needStatus = true
 				continue
 			}
@@ -261,6 +301,9 @@ func (d *Drive) Upload(ctx context.Context, parentID, name string, size int64, m
 			}
 			if progress != nil {
 				progress(got - sent)
+			}
+			if got > sent {
+				retries = 0 // a long upload may meet many hiccups, just not many in a row
 			}
 			chunk, start, sent = chunk[got-start:], got, got
 			if len(chunk) == 0 {
@@ -311,7 +354,7 @@ func (d *Drive) putChunk(ctx context.Context, session string, data []byte, start
 		}
 		return nil, got, nil
 	case resp.StatusCode == 404 || resp.StatusCode == 410:
-		return nil, 0, &httpError{code: 404, body: "upload session expired"}
+		return nil, 0, &httpError{code: 404, msg: "upload session expired"}
 	}
 	return nil, 0, classify(resp.StatusCode, b)
 }
@@ -351,14 +394,15 @@ type UnzipJob struct {
 
 type Unzipper struct {
 	drives  func(acct string) zipDrive
-	changed func() // called when files appear on Drive (refreshes the mount)
+	changed func()        // called when files appear on Drive (refreshes the mount)
+	awake   func() func() // keeps the Mac awake during a job
 
 	mu   sync.Mutex
 	jobs []*UnzipJob
 }
 
 func NewUnzipper(drives func(string) zipDrive, changed func()) *Unzipper {
-	return &Unzipper{drives: drives, changed: changed}
+	return &Unzipper{drives: drives, changed: changed, awake: stayAwake}
 }
 
 // Start begins unpacking zip zipID (in folder parent) into a new folder.
@@ -388,8 +432,40 @@ func (u *Unzipper) Start(acct, zipID, parent, folder string) (*UnzipJob, error) 
 	}
 	u.jobs = append(u.jobs, j)
 	u.mu.Unlock()
-	go u.run(ctx, d, j)
+	go func() {
+		defer u.awake()()
+		u.run(ctx, d, j)
+	}()
 	return j, nil
+}
+
+// Running says whether any unzip is still going.
+func (u *Unzipper) Running() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for _, j := range u.jobs {
+		if j.Finished == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// stayAwake keeps the Mac from going to sleep by itself until the returned
+// function is called (macOS's own caffeinate does it, and ends with the engine).
+func stayAwake() func() {
+	if runtime.GOOS != "darwin" {
+		return func() {}
+	}
+	c := exec.Command("/usr/bin/caffeinate", "-i", "-w", strconv.Itoa(os.Getpid()))
+	if err := c.Start(); err != nil {
+		log.Printf("caffeinate: %v", err)
+		return func() {}
+	}
+	return func() {
+		c.Process.Kill()
+		c.Wait()
+	}
 }
 
 func (u *Unzipper) Cancel(id string) bool {
@@ -473,18 +549,28 @@ func (u *Unzipper) run(ctx context.Context, d zipDrive, j *UnzipJob) {
 }
 
 func friendlyUnzipError(err error) string {
-	s := err.Error()
+	var he *httpError
+	if errors.As(err, &he) {
+		switch he.reason {
+		case "uploadLimitExceeded", "dailyLimitExceeded":
+			return "Google Drive's daily upload limit is reached. Try again tomorrow."
+		case "storageQuotaExceeded", "teamDriveFileLimitExceeded":
+			return "This Google Drive is full."
+		case "downloadQuotaExceeded":
+			return "Google has paused downloads of this zip for now (download quota). Try again later."
+		case "insufficientPermissions", "insufficientFilePermissions", "insufficientParentPermissions":
+			return "This account can't add files here."
+		}
+	}
+	var de *downloadError
 	switch {
-	case strings.Contains(s, "uploadLimitExceeded") || strings.Contains(s, "storageQuotaExceeded"):
-		return "Google Drive refused more uploads (daily upload limit or storage full). Try again later."
-	case strings.Contains(s, "downloadQuotaExceeded"):
-		return "Google has paused downloads of this zip for now (download quota). Try again later."
-	case strings.Contains(s, "insufficientPermissions") || strings.Contains(s, "insufficientFilePermissions"):
-		return "This account can't add files here."
 	case errors.Is(err, zip.ErrFormat):
 		return "This doesn't look like a zip file, or it's incomplete."
+	case errors.As(err, &de), he != nil:
+		s := friendlyError(err)
+		return strings.ToUpper(s[:1]) + s[1:]
 	}
-	return s
+	return err.Error()
 }
 
 func (u *Unzipper) unpack(ctx context.Context, d zipDrive, j *UnzipJob) error {
@@ -495,7 +581,9 @@ func (u *Unzipper) unpack(ctx context.Context, d zipDrive, j *UnzipJob) error {
 	u.set(j, func() {
 		j.Zip = n.Name
 		if j.Folder == "" {
-			j.Folder = strings.TrimSuffix(strings.TrimSuffix(n.Name, ".zip"), ".ZIP")
+			if j.Folder = n.Name; strings.EqualFold(path.Ext(n.Name), ".zip") {
+				j.Folder = n.Name[:len(n.Name)-len(".zip")]
+			}
 		}
 	})
 	zr, err := zip.NewReader(newZipSource(ctx, d, j.ZipID, n.Size), n.Size)
@@ -539,7 +627,9 @@ func (u *Unzipper) unpack(ctx context.Context, d zipDrive, j *UnzipJob) error {
 	for p := range dirs {
 		order = append(order, p)
 	}
-	sort.Slice(order, func(a, b int) bool { return strings.Count(order[a], "/") < strings.Count(order[b], "/") || (strings.Count(order[a], "/") == strings.Count(order[b], "/") && order[a] < order[b]) })
+	sort.Slice(order, func(a, b int) bool {
+		return strings.Count(order[a], "/") < strings.Count(order[b], "/") || (strings.Count(order[a], "/") == strings.Count(order[b], "/") && order[a] < order[b])
+	})
 	for _, p := range order {
 		parent := ids[path.Dir(p)]
 		if path.Dir(p) == "." {
@@ -621,6 +711,9 @@ func (u *Unzipper) one(ctx context.Context, d zipDrive, j *UnzipJob, f *zip.File
 		if errors.Is(err, zip.ErrAlgorithm) {
 			return &entryError{"uses a compression method ISA Mount can't unpack, skipped"}
 		}
+		if reason := damaged(err); reason != "" {
+			return &entryError{reason}
+		}
 		return err
 	}
 	defer r.Close()
@@ -630,52 +723,29 @@ func (u *Unzipper) one(ctx context.Context, d zipDrive, j *UnzipJob, f *zip.File
 		j.done.Add(n)
 	})
 	if err != nil {
-		j.done.Add(-sent) // it will be counted again if retried
-		if errors.Is(err, zip.ErrChecksum) {
-			return &entryError{"damaged inside the zip (checksum mismatch)"}
+		j.done.Add(-sent)
+		if reason := damaged(err); reason != "" {
+			return &entryError{reason}
 		}
 	}
 	return err
 }
 
-// ---- HTTP -------------------------------------------------------------------------------
-
-// handleJobs serves the app's unzip requests. Changing requests must be POSTs
-// with the X-ISA-Mount header, which a web page can't send to 127.0.0.1.
-func (u *Unzipper) handle(mux *http.ServeMux) {
-	trusted := func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != "POST" || r.Header.Get("X-ISA-Mount") != "1" || r.Header.Get("Origin") != "" {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return false
-		}
-		return true
+// damaged tells a bad file inside the zip, which is skipped and reported, from
+// trouble with Google or the network, which ends the job.
+func damaged(err error) string {
+	var de *downloadError
+	var he *httpError
+	var corrupt flate.CorruptInputError
+	switch {
+	case errors.As(err, &de), errors.As(err, &he):
+		return ""
+	case errors.Is(err, zip.ErrChecksum):
+		return "damaged inside the zip (checksum mismatch), skipped"
+	case errors.As(err, &corrupt), errors.Is(err, zip.ErrFormat), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, errTooLong):
+		return "damaged inside the zip, skipped"
 	}
-	mux.HandleFunc("/unzip", func(w http.ResponseWriter, r *http.Request) {
-		if !trusted(w, r) {
-			return
-		}
-		q := r.URL.Query()
-		j, err := u.Start(q.Get("account"), q.Get("id"), q.Get("parent"), q.Get("folder"))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"id": j.ID})
-	})
-	mux.HandleFunc("/jobs", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(u.List())
-	})
-	mux.HandleFunc("/jobs/cancel", func(w http.ResponseWriter, r *http.Request) {
-		if !trusted(w, r) {
-			return
-		}
-		if !u.Cancel(r.URL.Query().Get("id")) {
-			http.Error(w, "no such running job", http.StatusNotFound)
-			return
-		}
-		w.Write([]byte("ok\n"))
-	})
+	return ""
 }
 
+var errTooLong = errors.New("longer than the zip says")

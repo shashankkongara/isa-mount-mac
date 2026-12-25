@@ -1,0 +1,58 @@
+name: Check
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine:
+    name: Engine tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+      - run: sudo apt-get update && sudo apt-get install -y fuse libfuse-dev
+      - run: test -z "$(gofmt -l .)" || { gofmt -d .; exit 1; }
+      - run: go vet . && go vet -tags nofuse .
+      - name: Unit tests, with the race detector
+        run: go test -race -tags nofuse -skip TestSimulated .
+      - name: A drive that is really mounted, on a stand-in for Google Drive
+        run: go test -v -run 'TestMountedDrive|TestEngineWaitsForSignIn' .
+      - name: Streaming simulator
+        run: go test -v -tags nofuse -parallel 2 -run TestSimulated .
+
+  mac:
+    name: Mac app
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      # What the README asks for is the Command Line Tools, not Xcode.
+      DEVELOPER_DIR: /Library/Developer/CommandLineTools
+      # Stand-ins: this build can't sign in to Google.
+      ISAMOUNT_CLIENT_ID: check.apps.googleusercontent.com
+      ISAMOUNT_CLIENT_SECRET: check
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+      - run: brew install --cask macos-fuse-t/homebrew-cask/fuse-t
+      - run: ./build.sh
+      - name: The engine starts
+        run: |
+          "build/ISAMount.noindex/ISA Mount.app/Contents/Helpers/ISA Mount Engine" -version
+          codesign --verify --deep --strict "build/ISAMount.noindex/ISA Mount.app"

@@ -16,9 +16,9 @@ type Config struct {
 	TokenFile    string    `json:"token_file"` // before multiple accounts: the only account's token
 	Accounts     []Account `json:"accounts"`
 	Mounts       []Mount   `json:"mounts"`
-	CacheMaxGB   int64   `json:"cache_max_gb"` // 0 = automatic (25% of free disk, 20–150 GB)
-	AheadMB      int64   `json:"ahead_mb"`     // 0 = 1024
-	Workers      int     `json:"workers"`      // 0 = 8
+	CacheMaxGB   int64     `json:"cache_max_gb"` // 0 = automatic (25% of free disk, 20–150 GB)
+	AheadMB      int64     `json:"ahead_mb"`     // 0 = 1024
+	Workers      int       `json:"workers"`      // 0 = 8
 }
 
 // Account is one signed-in Google account.

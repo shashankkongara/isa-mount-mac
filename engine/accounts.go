@@ -10,17 +10,17 @@ type acctStatus struct {
 	OK       bool   `json:"ok"`
 	CanWrite bool   `json:"can_write"`
 	Error    string `json:"error,omitempty"`
+	SignIn   bool   `json:"sign_in_needed,omitempty"` // Google no longer accepts the sign-in
 }
 
 type accountHealth struct {
 	mu    sync.Mutex
 	order []string
 	st    map[string]*acctStatus
-	errs  map[string]error
 }
 
 func newAccountHealth(accts []Account) *accountHealth {
-	h := &accountHealth{st: map[string]*acctStatus{}, errs: map[string]error{}}
+	h := &accountHealth{st: map[string]*acctStatus{}}
 	for _, a := range accts {
 		h.order = append(h.order, a.ID)
 		h.st[a.ID] = &acctStatus{ID: a.ID, Email: a.Email, CanWrite: a.CanWrite}
@@ -35,8 +35,7 @@ func (h *accountHealth) set(id string, err error) {
 	if s == nil {
 		return
 	}
-	s.OK, s.Error = err == nil, ""
-	h.errs[id] = err
+	s.OK, s.Error, s.SignIn = err == nil, "", signInOver(err)
 	if err != nil {
 		s.Error = err.Error()
 		if len(s.Error) > 300 {
@@ -45,26 +44,28 @@ func (h *accountHealth) set(id string, err error) {
 	}
 }
 
-func (h *accountHealth) anyOK() bool {
+// signIn records whether Google accepts an account's sign-in, as seen in normal
+// use. It only touches what the sign-in explains, so other errors stay visible.
+func (h *accountHealth) signIn(id string, err error) {
+	h.mu.Lock()
+	s := h.st[id]
+	changed := s != nil && s.SignIn != (err != nil)
+	h.mu.Unlock()
+	if changed {
+		h.set(id, err)
+	}
+}
+
+// signInNeeded says whether every account has to sign in again.
+func (h *accountHealth) signInNeeded() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, s := range h.st {
-		if s.OK {
-			return true
+		if !s.SignIn {
+			return false
 		}
 	}
-	return false
-}
-
-func (h *accountHealth) firstErr() error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for _, id := range h.order {
-		if e := h.errs[id]; e != nil {
-			return e
-		}
-	}
-	return nil
+	return true
 }
 
 func (h *accountHealth) list() []acctStatus {

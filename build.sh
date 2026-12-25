@@ -1,8 +1,8 @@
 #!/bin/bash
 # Builds "ISA Mount.app" and "ISA Mount.dmg" into ./build
 #
-# Needs: Xcode Command Line Tools (swiftc), Go 1.24+ (downloaded automatically
-# if missing), FUSE-T headers at /usr/local/include/fuse (install FUSE-T once).
+# Needs: Xcode Command Line Tools (swiftc), Go as new as engine/go.mod asks for
+# (downloaded automatically if missing or older), FUSE-T headers at /usr/local/include/fuse (install FUSE-T once).
 #
 # Google OAuth client baked into the app, from (first match):
 #   1. app/Sources/Secrets.swift  (already generated, gitignored)
@@ -12,7 +12,11 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 BUILD="$ROOT/build"
 APP="$BUILD/ISAMount.noindex/ISA Mount.app"   # .noindex: keep Spotlight from listing a second copy
 ARCH="$(uname -m)"; [ "$ARCH" = "arm64" ] && GOARCH=arm64 || GOARCH=amd64
-GO_VERSION=1.24.7
+# When raising this, take the checksums from https://go.dev/dl/?mode=json
+GO_VERSION=1.27.5
+GO_SHA256_arm64=fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0
+GO_SHA256_amd64=830cfc7aa9cac957f03908131bee2a0e0e5d5b22f1596e2b5dcdd8740e1ee597
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$ROOT/app/Info.plist")"
 say() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 die() { printf '\n\033[1;31mError: %s\033[0m\n' "$*" >&2; exit 1; }
 
@@ -34,16 +38,25 @@ EOF
 fi
 
 # ---- Go toolchain ---------------------------------------------------------
-GO="$(command -v go || true)"
-for cand in "$HOME/Library/Application Support/ISA Mount/toolchain/go/bin/go"; do
-  [ -z "$GO" ] && [ -x "$cand" ] && GO="$cand"
+TOOLCHAIN="$HOME/Library/Application Support/ISA Mount/toolchain"
+NEEDED="$(awk '$1 == "go" { print $2 }' "$ROOT/engine/go.mod")"
+new_enough() {   # is this Go at least the version engine/go.mod asks for?
+  local have; have="$(GOTOOLCHAIN=local "$1" env GOVERSION 2>/dev/null)" || return 1
+  [ "$(printf '%s\n' "$NEEDED" "${have#go}" | sort -V | head -1)" = "$NEEDED" ]
+}
+GO=""
+for cand in "$(command -v go || true)" "$TOOLCHAIN/go/bin/go"; do
+  if [ -z "$GO" ] && [ -x "$cand" ] && new_enough "$cand"; then GO="$cand"; fi
 done
 if [ -z "$GO" ]; then
   say "Downloading Go $GO_VERSION"
-  mkdir -p "$HOME/Library/Application Support/ISA Mount/toolchain"
-  curl -fL --progress-bar "https://go.dev/dl/go$GO_VERSION.darwin-$GOARCH.tar.gz" \
-    | tar xz -C "$HOME/Library/Application Support/ISA Mount/toolchain"
-  GO="$HOME/Library/Application Support/ISA Mount/toolchain/go/bin/go"
+  mkdir -p "$TOOLCHAIN"
+  TGZ="$TOOLCHAIN/go.tar.gz"; SUM="GO_SHA256_$GOARCH"
+  curl -fL --progress-bar -o "$TGZ" "https://go.dev/dl/go$GO_VERSION.darwin-$GOARCH.tar.gz"
+  echo "${!SUM}  $TGZ" | shasum -a 256 -c - >/dev/null || { rm -f "$TGZ"; die "The Go download is damaged. Try again."; }
+  rm -rf "$TOOLCHAIN/go"
+  tar xzf "$TGZ" -C "$TOOLCHAIN" && rm -f "$TGZ"
+  GO="$TOOLCHAIN/go/bin/go"
 fi
 
 # ---- Bundle ---------------------------------------------------------------
@@ -54,7 +67,7 @@ cp "$ROOT/app/Info.plist" "$APP/Contents/Info.plist"
 
 say "Building engine"
 (cd "$ROOT/engine" && GOTOOLCHAIN=local CGO_ENABLED=1 GOARCH=$GOARCH \
-  "$GO" build -trimpath -ldflags="-s -w" -o "$APP/Contents/Helpers/ISA Mount Engine" .)
+  "$GO" build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o "$APP/Contents/Helpers/ISA Mount Engine" .)
 
 say "Building app"
 xcrun swiftc -O -parse-as-library -swift-version 5 -target "$ARCH-apple-macos15.0" \
