@@ -50,6 +50,7 @@ private struct Themed: ViewModifier {
             .toolbarBackground(p.map { AnyShapeStyle($0.bars.color) } ?? AnyShapeStyle(.bar), for: .windowToolbar)
             .toolbarBackgroundVisibility(p == nil ? .automatic : .visible, for: .windowToolbar)
             .environment(\.palette, p)
+            .accentColor(p?.button.color) // selected rows, where the Mac's accent color is set to Multicolor
             .tint(p?.accent.color)
             .onAppear { themes.applyMode() }
             .onChange(of: themes.mode) { themes.applyMode() }
@@ -98,13 +99,14 @@ extension Themes {
 struct AppearanceSection: View {
     @ObservedObject private var themes = Themes.shared
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.palette) private var palette
 
     var body: some View {
         Section("Appearance") {
             Picker("Look", selection: $themes.mode) {
                 ForEach(Themes.Mode.allCases) { Text($0.title).tag($0) }
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.segmented).tint(palette?.button.color)
             VStack(alignment: .leading, spacing: 10) {
                 Text("Dark theme")
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {

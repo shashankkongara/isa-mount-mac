@@ -42,32 +42,36 @@ struct MountLabel: View {
 struct Sidebar: View {
     @EnvironmentObject var state: AppState
     @EnvironmentObject var store: BrowserStore
+    @Environment(\.palette) private var palette
 
     var body: some View {
         List(selection: Binding<Place?>(get: { store.location.place }, set: { if let p = $0 { store.go(p) } })) {
-            Section("Drives") {
-                ForEach(store.mounts) { m in
-                    MountLabel(mount: m, owner: state.owner(m))
-                        .tag(Place.folder(m.id))
-                        .dropDestination(for: String.self) { ids, _ in
-                            store.move(ids: ids, into: m)
-                            return true
-                        }
+            Group {
+                Section("Drives") {
+                    ForEach(store.mounts) { m in
+                        MountLabel(mount: m, owner: state.owner(m))
+                            .tag(Place.folder(m.id))
+                            .dropDestination(for: String.self) { ids, _ in
+                                store.move(ids: ids, into: m)
+                                return true
+                            }
+                    }
+                    if store.mounts.isEmpty {
+                        Text("Nothing added yet").foregroundStyle(.secondary).font(.callout)
+                    }
                 }
-                if store.mounts.isEmpty {
-                    Text("Nothing added yet").foregroundStyle(.secondary).font(.callout)
+                ForEach(state.accounts) { a in
+                    Section(state.accounts.count > 1 ? a.email : "Library") {
+                        Label("Recent", systemImage: "clock").tag(Place.recent(a.id))
+                        Label("Starred", systemImage: "star").tag(Place.starred(a.id))
+                        Label("Trash", systemImage: "trash").tag(Place.trash(a.id))
+                    }
+                }
+                Section {
+                    Label("Accounts & Settings", systemImage: "gearshape").tag(Place.settings)
                 }
             }
-            ForEach(state.accounts) { a in
-                Section(state.accounts.count > 1 ? a.email : "Library") {
-                    Label("Recent", systemImage: "clock").tag(Place.recent(a.id))
-                    Label("Starred", systemImage: "star").tag(Place.starred(a.id))
-                    Label("Trash", systemImage: "trash").tag(Place.trash(a.id))
-                }
-            }
-            Section {
-                Label("Accounts & Settings", systemImage: "gearshape").tag(Place.settings)
-            }
+            .listItemTint(palette?.accent.color) // the icons; newer macOS takes no other tint here
         }
         .listStyle(.sidebar)
         .surface(.sidebar)
