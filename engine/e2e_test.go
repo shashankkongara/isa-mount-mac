@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // mac is the engine running as the app runs it, with a drive that is really mounted.
@@ -122,10 +124,24 @@ func (m *mac) ls(dir string) string {
 	}
 	var s []string
 	for _, e := range es {
-		s = append(s, e.Name())
+		s = append(s, norm.NFC.String(e.Name())) // macOS lists accents as separate characters
 	}
 	slices.Sort(s)
 	return strings.Join(s, "|")
+}
+
+// within looks again until ok: macOS remembers a folder for a while itself.
+func (m *mac) within(limit time.Duration, what string, ok func() bool) {
+	m.t.Helper()
+	start := time.Now()
+	for !ok() {
+		if time.Since(start) > limit {
+			m.t.Errorf("not after %v: %s", limit, what)
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	m.t.Logf("after %.1f s: %s", time.Since(start).Seconds(), what)
 }
 
 func TestMountedDrive(t *testing.T) {
@@ -243,16 +259,9 @@ func TestMountedDrive(t *testing.T) {
 	if code, _ := m.call("POST", "/refresh", nil); code != 200 {
 		t.Errorf("refresh: %d", code)
 	}
-	if got := m.ls("Ben"); got != "clip.mp4|two.mp4" {
-		t.Errorf("Ben after a refresh: %s", got)
-	}
+	m.within(5*time.Second, "a new file shows up after Refresh", func() bool { return m.ls("Ben") == "clip.mp4|two.mp4" })
 	c.add("ben", "three", "root", "three.mp4", video, 10)
-	time.Sleep(1200 * time.Millisecond)
-	os.Stat(in("Ben"))
-	time.Sleep(300 * time.Millisecond)
-	if got := m.ls("Ben"); got != "clip.mp4|three.mp4|two.mp4" {
-		t.Errorf("Ben a while later: %s", got)
-	}
+	m.within(70*time.Second, "a new file shows up by itself", func() bool { return m.ls("Ben") == "clip.mp4|three.mp4|two.mp4" })
 
 	// What can't be opened is named.
 	if m.call("GET", "/status", &st); len(st.Items) != 1 || st.Items[0].Name != "Lost" {
@@ -264,11 +273,12 @@ func TestMountedDrive(t *testing.T) {
 	c.revoked["ben"] = true
 	c.mu.Unlock()
 	m.call("POST", "/refresh", nil)
-	os.ReadDir(in("Ben"))
-	st = status{}
-	if m.call("GET", "/status", &st); st.Accounts[0].SignIn || !st.Accounts[1].SignIn {
-		t.Errorf("accounts after Ben's sign-in ended: %+v", st.Accounts)
-	}
+	m.within(10*time.Second, "Ben has to sign in again, Anna doesn't", func() bool {
+		os.ReadDir(in("Ben"))
+		st = status{}
+		m.call("GET", "/status", &st)
+		return !st.Accounts[0].SignIn && st.Accounts[1].SignIn
+	})
 }
 
 func TestEngineWaitsForSignIn(t *testing.T) {
