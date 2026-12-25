@@ -148,7 +148,7 @@ struct BrowserSheet: View {
                 Text("Click a folder to open it. Click Add to show a folder or file in Finder.")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).mainButton()
             }
             .padding()
         }

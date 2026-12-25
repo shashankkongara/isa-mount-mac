@@ -35,7 +35,8 @@ func picture(_ name: String, _ view: some View, width: CGFloat, height: CGFloat?
                           backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentView = host
-    window.orderFrontRegardless()
+    NSApp.activate(ignoringOtherApps: true)
+    window.makeKeyAndOrderFront(nil)
     try? await Task.sleep(nanoseconds: 1_500_000_000)
     Engine.run("/usr/sbin/screencapture", ["-x", "-o", "-l", String(window.windowNumber), "\(dir)/\(name).png"])
     window.close()
@@ -97,7 +98,7 @@ func run() async {
     let themes = Themes(store: looks)
     for t in Theme.all {
         guard let c = t.colors else { continue }
-        expect(c.readable == c, "\(t.name): text and icons are easy to see")
+        expect(c.readable == c && RGB.white.contrast(with: c.button) >= 4.5, "\(t.name): text and icons are easy to see")
     }
     themes.choose(Theme.all[3], whileLight: true)
     themes.set(.background, to: .white)
@@ -110,13 +111,19 @@ func run() async {
     themes.reset()
     expect(themes.colors(of: themes.theme) == themes.theme.colors && !themes.isChanged(themes.theme), "Reset brings the theme's own colors back")
     looks.removePersistentDomain(forName: "isa-mount-checks")
+    store.selection = ["film3"]
     for t in Theme.all {
         Themes.shared.choose(t, whileLight: true)
         await picture("dark \(t.id)", shell, width: 1120, height: 560)
     }
     Themes.shared.choose(Theme.all[0])
     store.go(.settings)
-    await picture("dark settings", shell, width: 1120, height: 1150)
+    await picture("dark settings", shell, width: 1120, height: 700)
+    let appearance = Form { AppearanceSection() }.formStyle(.grouped).surface(.background).themed()
+    await picture("dark appearance", appearance, width: 800, height: 480)
+    Themes.shared.mode = .light
+    await picture("light appearance", appearance, width: 800, height: 480)
+    Themes.shared.mode = .dark
     await picture("dark menu", MenuPanel().environmentObject(state).environmentObject(store), width: 320)
     store.goBack()
     expect(await until { store.rows.count == 8 && !store.loading }, "back in Films")
@@ -124,7 +131,7 @@ func run() async {
     store.showInfo = true
     store.grid = true
     await picture("dark thumbnails", shell, width: 1120, height: 700)
-    await picture("dark sheet", PromptSheet(prompt: .moveTo(store.selected)).environmentObject(state).environmentObject(store), width: 440)
+    await picture("dark sheet", PromptSheet(prompt: .moveTo(store.selected)).environmentObject(state).environmentObject(store), width: 440, height: 400)
     store.showInfo = false
     store.grid = false
 

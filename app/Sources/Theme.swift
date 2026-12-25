@@ -88,6 +88,13 @@ struct Palette: Codable, Equatable {
     /// What macOS uses for the gray text next to a file name: white, 55% of it.
     static func grayText(on c: RGB) -> RGB { c.mixed(with: .white, 0.55) }
 
+    /// The accent, dark enough for the white text of a button.
+    var button: RGB {
+        var c = accent
+        while RGB.white.contrast(with: c) < 4.5 { c = c.mixed(with: .black, 0.04) }
+        return c
+    }
+
     /// The same colors, with those that would make text or icons hard to see moved
     /// just far enough: surfaces darker, the accent lighter.
     var readable: Palette {

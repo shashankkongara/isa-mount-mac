@@ -259,6 +259,7 @@ struct FileTable: View {
             store.open(ids)
         }
         .surface(.background)
+        .plainRows()
         .onDeleteCommand { store.trashSelection() }
     }
 }
@@ -456,7 +457,7 @@ struct InfoPanel: View {
                             Label(f.isVideo ? "Play" : "Open", systemImage: f.isVideo ? "play.fill" : "arrow.up.forward.app")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.borderedProminent).mainButton()
                     }
                     VStack(alignment: .leading, spacing: 7) {
                         row("Kind", f.kind)
@@ -578,7 +579,7 @@ struct PromptSheet: View {
         HStack {
             Spacer()
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button(title, action: confirm).keyboardShortcut(.defaultAction).disabled(disabled)
+            Button(title, action: confirm).keyboardShortcut(.defaultAction).mainButton().disabled(disabled)
         }
     }
 

@@ -184,11 +184,23 @@ The panel shows:
 |---|---|
 | **Google accounts** | Add, sign in again, or remove accounts. |
 | **In Finder** | Your mounted items, with a note when one can't be opened any more. **−** removes one; the folder icon opens it. Add more with **Choose from Google Drive…** or a pasted link. Changes apply right away, or, while a file is open or a zip is being unpacked, as soon as that ends. |
+| **Appearance** | *Like the Mac*, *Light* or *Dark*, and the [dark theme](#dark-themes). |
 | **Cache size** | *Automatic* (25% of free space, 20–150 GB) or a fixed size. Only watched parts are stored, the last 5 GB of your disk are left alone, and **the cache is wiped at every restart**. |
 | **Play videos with** | The player the browser opens videos in. |
 | **Open ISA Mount at login** | Shows the menu bar icon after login. (The drive mounts either way.) |
 | **Optimize IINA for streaming** | Turns off three IINA features that read dozens of files at once on a network drive ([why](#why-optimize-iina)). |
 | **Advanced** | Use **your own Google client ID** instead of the built-in one, restart the engine, open the log. |
+
+### Dark themes
+
+**Accounts & Settings → Appearance** has eight dark looks: **Midnight**, **Graphite**, **Black**,
+**Ocean**, **Forest**, **Ember**, **Plum**, and **Mac**, which is macOS's own dark look. They are used
+whenever the app is dark: always with *Dark*, or when your Mac is dark with *Like the Mac*.
+
+Below them are the four colors of the chosen theme: **Background**, **Sidebar**, **Bars and boxes**
+and **Accent**. Click one to change it. Each theme keeps your changes, and **Reset Colors** brings its
+own back. A color that would make text hard to read is moved just far enough, so a very bright
+background comes out darker than you picked it. (The Mac look has no colors to change.)
 
 ---
 

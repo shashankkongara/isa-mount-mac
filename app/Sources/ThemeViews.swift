@@ -30,6 +30,12 @@ extension View {
     func surface(_ part: Palette.Part, plain: some ShapeStyle = Color.clear) -> some View {
         modifier(Surface(part: part, plain: AnyShapeStyle(plain)))
     }
+
+    /// For the button that stands out in the accent color, with white text on it.
+    func mainButton() -> some View { modifier(MainButton()) }
+
+    /// macOS paints every other row in its own gray, which only fits its own look.
+    func plainRows() -> some View { modifier(PlainRows()) }
 }
 
 private struct Themed: ViewModifier {
@@ -57,6 +63,18 @@ private struct Surface: ViewModifier {
         content
             .scrollContentBackground(palette == nil ? .automatic : .hidden)
             .background(palette.map { AnyShapeStyle($0[part].color) } ?? plain)
+    }
+}
+
+private struct MainButton: ViewModifier {
+    @Environment(\.palette) private var palette
+    func body(content: Content) -> some View { content.tint(palette?.button.color) }
+}
+
+private struct PlainRows: ViewModifier {
+    @Environment(\.palette) private var palette
+    func body(content: Content) -> some View {
+        content.alternatingRowBackgrounds(palette == nil ? .automatic : .disabled)
     }
 }
 
