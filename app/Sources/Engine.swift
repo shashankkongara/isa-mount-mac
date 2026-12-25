@@ -163,7 +163,7 @@ enum Engine {
     static func isMounted(at url: URL = Paths.mount) -> Bool {
         let count = getfsstat(nil, 0, MNT_NOWAIT)
         guard count > 0 else { return false }
-        var list = [statfs](repeating: statfs(), count: Int(count) + 8)
+        var list = Array(repeating: statfs(), count: Int(count) + 8)
         let got = getfsstat(&list, Int32(list.count * MemoryLayout<statfs>.stride), MNT_NOWAIT)
         return list.prefix(Int(max(0, got))).contains { fs in
             var on = fs.f_mntonname
