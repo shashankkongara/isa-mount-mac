@@ -1,0 +1,190 @@
+// Checks the app's own logic (uploads, undo, accounts, opening files) against a
+// stand-in for Google Drive and a drive that is really mounted. See try.sh.
+import AppKit
+import SwiftUI
+
+setvbuf(stdout, nil, _IONBF, 0)
+var failures = 0
+
+func expect(_ ok: Bool, _ what: String, line: Int = #line) {
+    print(ok ? "  ok    \(what)" : "  FAIL  \(what) (line \(line))")
+    if !ok { failures += 1 }
+}
+
+func until(_ seconds: Double = 15, _ done: () async -> Bool) async -> Bool {
+    let end = Date().addingTimeInterval(seconds)
+    while Date() < end {
+        if await done() { return true }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+    return await done()
+}
+
+/// Waits until something is so on the stand-in's side.
+func eventually<T: Equatable>(_ wanted: T, within seconds: Double = 15, _ look: () async throws -> T) async -> Bool {
+    await until(seconds) { (try? await look()) == wanted }
+}
+
+/// Saves a view the way it looks on screen, into the folder in PICTURES.
+@MainActor
+func picture(_ name: String, _ view: some View, width: CGFloat, height: CGFloat? = nil) async {
+    guard let dir = ProcessInfo.processInfo.environment["PICTURES"] else { return }
+    let host = NSHostingView(rootView: view)
+    let window = NSWindow(contentRect: NSRect(x: 60, y: 60, width: width, height: height ?? host.fittingSize.height),
+                          styleMask: height == nil ? [.borderless] : [.titled, .closable, .resizable, .fullSizeContentView],
+                          backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    window.orderFrontRegardless()
+    try? await Task.sleep(nanoseconds: 1_500_000_000)
+    Engine.run("/usr/sbin/screencapture", ["-x", "-o", "-l", String(window.windowNumber), "\(dir)/\(name).png"])
+    window.close()
+}
+
+/// Makes the stand-in refuse the next requests.
+func trouble(_ path: String, _ code: Int, _ times: Int) async {
+    _ = try? await URLSession.shared.data(from: URL(string: "\(Google.api)/trouble?path=\(path)&code=\(code)&times=\(times)")!)
+}
+
+@MainActor
+func run() async {
+    let state = AppState()
+    let store = BrowserStore()
+    let anna = state.accounts[0], ben = state.accounts[1]
+    let api = state.api(anna)!, bens = state.api(ben)!
+    let films = state.config.mounts[0]
+
+    print("Drive")
+    expect(await until { state.mounted && state.status?.state == "mounted" }, "the drive is mounted")
+    expect(state.stateText == "Mounted" && !state.authProblem, "the app says so: \(state.stateText)")
+    expect(state.status?.version == AppState.version, "engine and app have the same version (\(state.status?.version ?? "none"), \(AppState.version))")
+
+    print("Requests")
+    await trouble("/files", 503, 2)
+    expect((try? await api.contents(of: "root").count) == 3, "a listing survives two server errors")
+    await trouble("/files", 429, 1)
+    expect((try? await api.contents(of: "films").count) == 8, "and a rate limit")
+    do {
+        _ = try await api.file("nothing")
+        expect(false, "a missing file is an error")
+    } catch { expect(error.localizedDescription.contains("no longer on Google Drive"), "a missing file says so: \(error.localizedDescription)") }
+
+    print("Browsing")
+    store.attach(state)
+    expect(await until { store.location.place == .folder(films.id) && store.rows.count == 3 && !store.loading }, "My Drive shows its 3 items")
+    store.enter(store.rows.first { $0.id == "films" }!)
+    expect(await until { store.rows.count == 8 && !store.loading }, "Films shows 8 files")
+
+    print("Opening the right file")
+    for (id, size) in [("film0", 40 << 20), ("film1", 80 << 20 + 1), ("film2", 120 << 20 + 2)] {
+        let url = await store.localURL(for: store.file(id)!)
+        let got = url.flatMap { (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.size] as? Int }
+        expect(got == size, "\(id) is \(url?.lastPathComponent ?? "not found") with \(got ?? 0) bytes")
+    }
+
+    let shell = MainWindow().environmentObject(state).environmentObject(store)
+    store.selection = ["film3"]
+    await picture("films", shell, width: 1120, height: 700)
+    await picture("menu", MenuPanel().environmentObject(state).environmentObject(store), width: 320)
+    store.go(.settings)
+    await picture("settings", shell, width: 1120, height: 900)
+    store.goBack()
+    expect(await until { store.rows.count == 8 && !store.loading }, "Back from the settings shows Films again")
+
+    print("Changes and undo")
+    let two = store.rows.filter { ["film3", "film4"].contains($0.id) }
+    store.batchRename(two, find: ".mkv", with: " HD.mkv")
+    expect(await until { store.undoLabel == "Rename of 2 Items" }, "two files are renamed in one step: \(store.undoLabel ?? "-")")
+    store.go(.recent(ben.id)) // undo must still work on Anna's files
+    expect(await until { store.rows.contains { $0.id == "clip" } }, "Ben's recent files are on screen")
+    store.undo()
+    let names = await eventually(["Paprika (2006).mkv", "Playtime (1967).mkv"]) { [try await api.file("film3").name, try await api.file("film4").name] }
+    expect(names, "undo from another account's page gives both their old names")
+    expect(store.undoLabel == nil, "and there is nothing left to undo")
+
+    store.go(.folder(films.id))
+    expect(await until { store.rows.contains { $0.id == "seen" } && !store.loading }, "back in My Drive")
+    store.enter(store.file("films")!)
+    expect(await until { store.rows.count == 8 && !store.loading }, "and in Films")
+    store.move([store.file("film5")!], into: "seen", name: "Seen")
+    expect(await eventually(["seen"]) { try await api.file("film5").parents }, "a film moves")
+    expect(await until { store.undoLabel == "Move" }, "and that can be undone")
+    await trouble("/files/film5", 403, 1)
+    store.undo()
+    expect(await until { store.messageIsError }, "an undo that fails says so: \(store.message ?? "-")")
+    expect(store.undoLabel == "Move", "and can be tried again")
+    store.undo()
+    expect(await eventually(["films"]) { try await api.file("film5").parents }, "which puts the film back")
+    store.move(ids: ["film5"], into: state.config.mounts[1])
+    expect(store.message?.contains("another Google account") == true, "dragging to another account explains itself: \(store.message ?? "-")")
+
+    print("Uploads")
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("isa-mount-checks-\(getpid())")
+    let season = dir.appendingPathComponent("Season 1")
+    try! FileManager.default.createDirectory(at: season.appendingPathComponent("Extras"), withIntermediateDirectories: true)
+    var big = Data(count: 40 << 20)
+    big.withUnsafeMutableBytes { arc4random_buf($0.baseAddress!, $0.count) }
+    try! big.write(to: dir.appendingPathComponent("big.bin"))
+    try! Data().write(to: dir.appendingPathComponent("empty.txt"))
+    for n in 1...4 { try! Data("episode \(n)".utf8).write(to: season.appendingPathComponent("E0\(n).txt")) }
+    try! Data("extra".utf8).write(to: season.appendingPathComponent("Extras/making of.txt"))
+    try! Data("junk".utf8).write(to: season.appendingPathComponent(".DS_Store"))
+    let up = Uploads.shared
+
+    await trouble("session", 503, 2) // twice only half of a piece arrives
+    store.upload([dir.appendingPathComponent("big.bin"), dir.appendingPathComponent("empty.txt"), season])
+    let all = await eventually(11, within: 60) { try await api.contents(of: "films").count }
+    expect(all, "a big file, an empty one and a folder go up")
+    expect(await until(60) { up.items.allSatisfy { $0.failure != nil } }, "and the queue is empty again")
+    expect(up.failed.isEmpty, "none failed: \(up.failed.compactMap(\.failure))")
+    let there = (try? await api.contents(of: "films")) ?? []
+    if let s = there.first(where: { $0.name == "Season 1" }) {
+        let inside = (try? await api.contents(of: s.id)) ?? []
+        expect(inside.map(\.name).sorted() == ["E01.txt", "E02.txt", "E03.txt", "E04.txt", "Extras"], "the folder is complete: \(inside.map(\.name).sorted())")
+    } else { expect(false, "the folder is there") }
+    if let b = there.first(where: { $0.name == "big.bin" }) {
+        expect(await until { store.file(b.id) != nil }, "the upload shows up in the window")
+        let url = await store.localURL(for: b)
+        expect(url.flatMap { try? Data(contentsOf: $0) } == big, "and reads back the same through the mounted drive")
+    } else { expect(false, "big.bin is there") }
+
+    await trouble("/upload", 403, 1)
+    store.upload([dir.appendingPathComponent("empty.txt")])
+    expect(await until { up.failed.count == 1 }, "a refused upload is listed: \(up.failed.first?.failure ?? "-")")
+    up.retry()
+    expect(await until { up.items.isEmpty }, "and goes up on the second try")
+    let before = (try? await api.contents(of: "films").count) ?? 0
+    try! Data(count: 1 << 30).write(to: dir.appendingPathComponent("huge.bin"))
+    store.upload([dir.appendingPathComponent("huge.bin")])
+    expect(await until { up.progress > 0.02 }, "a 1 GB upload starts")
+    await picture("uploading", shell, width: 1120, height: 700)
+    up.cancelAll()
+    expect(await until { up.items.isEmpty }, "Stop ends it")
+    expect((try? await api.contents(of: "films").count) == before, "and leaves nothing on Drive")
+    try? FileManager.default.removeItem(at: dir)
+
+    print("Settings while a film is open")
+    let film = await store.localURL(for: store.file("film0")!)!
+    let player = try! FileHandle(forReadingFrom: film)
+    _ = try! player.read(upToCount: 1 << 20)
+    expect(await until { state.status?.playing.isEmpty == false }, "the engine sees the open file")
+    state.add(DriveItem(id: "seen", name: "Seen", kind: "folder"), account: anna)
+    expect(await until { state.waitingFor != nil }, "a change waits: \(state.waitingFor ?? "-")")
+    await picture("waiting", shell, width: 1120, height: 700)
+    try! player.seek(toOffset: 20 << 20)
+    expect((try? player.read(upToCount: 1 << 20))?.count == 1 << 20, "the film plays on")
+    try! player.close()
+    expect(await until(60) { state.waitingFor == nil && state.busy == nil && FileManager.default.fileExists(atPath: Paths.mount.path + "/Seen") },
+           "and is applied once the film is closed")
+    expect(await until { state.mounted }, "the drive is back")
+    expect((try? await bens.contents(of: "root").count) == 1, "Ben's drive is untouched")
+
+    print(failures == 0 ? "All good." : "\(failures) failed.")
+    exit(failures == 0 ? 0 : 1)
+}
+
+// The stores use AppKit and the main thread, so there has to be an app around them.
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+Task { @MainActor in await run() }
+app.run()

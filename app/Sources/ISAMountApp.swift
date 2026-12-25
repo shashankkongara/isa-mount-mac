@@ -1,7 +1,9 @@
 import AppKit
 import SwiftUI
 
+#if !CHECKS // app/checks builds these files into a program of its own
 @main
+#endif
 struct ISAMountApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var state = AppState()

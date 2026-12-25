@@ -73,7 +73,7 @@ enum GoogleAuth {
     }
 
     private static func tokenRequest(_ form: [String: String]) async throws -> Tokens {
-        var req = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
+        var req = URLRequest(url: URL(string: Google.token)!)
         req.httpMethod = "POST"
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         req.httpBody = form.map { "\($0.key)=\(formEscape($0.value))" }.joined(separator: "&").data(using: .utf8)

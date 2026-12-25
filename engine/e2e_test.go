@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"math/rand"
 	"net"
@@ -17,148 +16,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
 )
-
-// cloud is a small Google Drive, one per sign-in, kept in memory.
-type cloud struct {
-	mu       sync.Mutex
-	accounts map[string]map[string]*item // by refresh token, then by ID
-	next     int
-	tokenErr int // HTTP status the sign-in server answers with instead of a token
-	revoked  map[string]bool
-}
-
-type item struct {
-	ID      string    `json:"id"`
-	Name    string    `json:"name"`
-	Mime    string    `json:"mimeType"`
-	Size    int64     `json:"size,string"`
-	MD5     string    `json:"md5Checksum,omitempty"`
-	Changed time.Time `json:"modifiedTime"`
-	Created time.Time `json:"createdTime"`
-
-	parent string
-	gone   bool
-}
-
-func (c *cloud) add(acct, id, parent, name, mime string, size int64) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.accounts[acct] == nil {
-		c.accounts[acct] = map[string]*item{"root-" + acct: {ID: "root-" + acct, Name: "My Drive", Mime: folderMime}}
-	}
-	when := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC).Add(time.Duration(c.next) * time.Hour)
-	c.next++
-	c.accounts[acct][id] = &item{ID: id, Name: name, Mime: mime, Size: size, Changed: when, Created: when, parent: c.real(acct, parent)}
-}
-
-func (c *cloud) real(acct, id string) string {
-	if id == "root" {
-		return "root-" + acct
-	}
-	return id
-}
-
-func refuse(w http.ResponseWriter, code int, reason string) {
-	w.WriteHeader(code)
-	fmt.Fprintf(w, `{"error":{"code":%d,"message":"%s","errors":[{"reason":"%s"}]}}`, code, reason, reason)
-}
-
-func (c *cloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	w.Header().Set("Content-Type", "application/json")
-	if r.URL.Path == "/token" {
-		acct := r.FormValue("refresh_token")
-		switch {
-		case c.tokenErr != 0:
-			w.WriteHeader(c.tokenErr)
-		case c.revoked[acct]:
-			w.WriteHeader(400)
-			w.Write([]byte(`{"error":"invalid_grant","error_description":"Token has been expired or revoked."}`))
-		default:
-			fmt.Fprintf(w, `{"access_token":"%s","expires_in":3600,"token_type":"Bearer"}`, acct)
-		}
-		return
-	}
-	acct := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	files := c.accounts[acct]
-	if files == nil || c.revoked[acct] {
-		refuse(w, 401, "authError")
-		return
-	}
-	id := c.real(acct, strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/drive/v3/files"), "/"))
-	q := r.URL.Query()
-	if id == "" && r.Method == "GET" { // a folder's contents
-		folder, _, _ := strings.Cut(strings.TrimPrefix(q.Get("q"), "'"), "'")
-		out := []*item{}
-		for _, f := range files {
-			if f.parent == c.real(acct, folder) && !f.gone {
-				out = append(out, f)
-			}
-		}
-		json.NewEncoder(w).Encode(map[string]any{"files": out})
-		return
-	}
-	if id == "" { // new folder
-		var in struct {
-			Name, MimeType string
-			Parents        []string
-		}
-		json.NewDecoder(r.Body).Decode(&in)
-		c.next++
-		f := &item{ID: "new" + strconv.Itoa(c.next), Name: in.Name, Mime: in.MimeType, Changed: time.Now(), Created: time.Now(), parent: in.Parents[0]}
-		files[f.ID] = f
-		json.NewEncoder(w).Encode(f)
-		return
-	}
-	f := files[id]
-	if f == nil {
-		refuse(w, 404, "notFound")
-		return
-	}
-	switch {
-	case r.Method == "PATCH":
-		var in struct {
-			Name    *string
-			Trashed bool
-		}
-		json.NewDecoder(r.Body).Decode(&in)
-		if in.Name != nil {
-			f.Name = *in.Name
-		}
-		if p := q.Get("addParents"); p != "" {
-			if f.parent != q.Get("removeParents") {
-				refuse(w, 400, "parentNotAParent")
-				return
-			}
-			f.parent = p
-		}
-		f.gone = f.gone || in.Trashed
-	case q.Get("alt") == "media":
-		var a, b int64
-		if n, _ := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &a, &b); n != 2 || b >= f.Size {
-			refuse(w, 416, "requestedRangeNotSatisfiable")
-			return
-		}
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", a, b, f.Size))
-		w.Header().Set("Content-Length", strconv.FormatInt(b-a+1, 10))
-		w.WriteHeader(206)
-		buf := make([]byte, b-a+1)
-		fill(buf, a)
-		c.mu.Unlock() // downloads run side by side
-		w.Write(buf)
-		c.mu.Lock()
-		return
-	}
-	json.NewEncoder(w).Encode(f)
-}
 
 // mac is the engine running as the app runs it, with a drive that is really mounted.
 type mac struct {
@@ -266,10 +128,9 @@ func (m *mac) ls(dir string) string {
 	return strings.Join(s, "|")
 }
 
-const video = "video/x-matroska"
-
 func TestMountedDrive(t *testing.T) {
-	c := &cloud{accounts: map[string]map[string]*item{}, tokenErr: 503}
+	c := newCloud()
+	c.tokenErr = 503
 	const size = 120<<20 + 4321
 	c.add("anna", "mov", "root", "Movies", folderMime, 0)
 	c.add("anna", "film", "mov", "Ame\u0301lie.mkv", video, size)
@@ -359,15 +220,15 @@ func TestMountedDrive(t *testing.T) {
 	if got := m.ls("Anna/Watched"); got != "Am\u00e9lie.mkv" {
 		t.Errorf("Watched: %s", got)
 	}
-	if f := c.accounts["anna"]["film"]; f.Name != "Ame\u0301lie.mkv" || !strings.HasPrefix(f.parent, "new") {
+	if f := c.accounts["anna"]["film"]; f.Name != "Ame\u0301lie.mkv" || !strings.HasPrefix(f.Parents[0], "new") {
 		t.Errorf("the film is now %+v", f)
 	}
-	if err := os.Remove(in("Anna/Plans")); !errors.Is(err, syscall.ENOTEMPTY) || c.accounts["anna"]["docs"].gone {
+	if err := os.Remove(in("Anna/Plans")); !errors.Is(err, syscall.ENOTEMPTY) || c.accounts["anna"]["docs"].Trashed {
 		t.Errorf("rmdir of a folder that holds a Google Doc: %v", err)
 	}
 	must("rm", os.Remove(in("Anna/Watched/Am\u00e9lie.mkv")))
 	must("rmdir", os.Remove(in("Anna/Watched")))
-	if !c.accounts["anna"]["film"].gone {
+	if !c.accounts["anna"]["film"].Trashed {
 		t.Error("the deleted film isn't in Drive's trash")
 	}
 	if err := os.Remove(in("Ben/clip.mp4")); !errors.Is(err, syscall.EACCES) {
@@ -400,7 +261,7 @@ func TestMountedDrive(t *testing.T) {
 
 	// Google ends a sign-in while the drive is running.
 	c.mu.Lock()
-	c.revoked = map[string]bool{"ben": true}
+	c.revoked["ben"] = true
 	c.mu.Unlock()
 	m.call("POST", "/refresh", nil)
 	os.ReadDir(in("Ben"))
@@ -411,7 +272,8 @@ func TestMountedDrive(t *testing.T) {
 }
 
 func TestEngineWaitsForSignIn(t *testing.T) {
-	c := &cloud{accounts: map[string]map[string]*item{}, revoked: map[string]bool{"anna": true}}
+	c := newCloud()
+	c.revoked["anna"] = true
 	c.add("anna", "x", "root", "x.mkv", video, 10)
 	m := startEngine(t, c, []map[string]any{{"id": "anna", "email": "anna@x"}},
 		[]map[string]any{{"name": "Anna", "id": "root", "account": "anna"}})

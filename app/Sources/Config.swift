@@ -15,6 +15,12 @@ enum Paths {
     static let statusURL = URL(string: "http://127.0.0.1:5574/status")!
 }
 
+/// Google's addresses. The checks in app/checks point them at a stand-in.
+enum Google {
+    static let api = "https://www.googleapis.com"
+    static let token = "https://oauth2.googleapis.com/token"
+}
+
 /// A signed-in Google account. Its refresh token lives in `token_file`.
 struct Account: Codable, Identifiable, Hashable {
     var id: String

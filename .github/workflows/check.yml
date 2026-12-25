@@ -60,8 +60,22 @@ jobs:
       - name: A drive that is really mounted with FUSE-T, on a stand-in for Google Drive
         working-directory: engine
         run: go test -v -run 'TestMountedDrive|TestEngineWaitsForSignIn' .
-      - name: Who signed FUSE-T
+
+  use:
+    name: Mac app in use
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+      - run: brew install --cask macos-fuse-t/homebrew-cask/fuse-t
+      - run: bash app/checks/try.sh
+      - uses: actions/upload-artifact@v7
         if: always()
-        run: |
-          pkg="$(find "$(brew --cache)" -name '*fuse-t*.pkg' | head -1)"
-          pkgutil --check-signature "$pkg"
+        with:
+          name: pictures
+          path: build/pictures
+          if-no-files-found: ignore

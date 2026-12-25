@@ -272,7 +272,7 @@ extension DriveAPI {
         defer { try? file.close() }
         let size = Int64(try file.seekToEnd())
 
-        var c = URLComponents(string: "https://www.googleapis.com/upload/drive/v3/files")!
+        var c = URLComponents(string: Google.api + "/upload/drive/v3/files")!
         c.queryItems = [.init(name: "uploadType", value: "resumable"), .init(name: "supportsAllDrives", value: "true"),
                         .init(name: "fields", value: Self.fileFields)]
         var start = URLRequest(url: c.url!)

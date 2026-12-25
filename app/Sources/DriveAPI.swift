@@ -13,7 +13,7 @@ struct DriveItem: Identifiable, Hashable {
         guard let size else { return nil }
         return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
     }
-    func asMount(account: String) -> MountItem { MountItem(name: name, id: id, kind: kind, account: account) }
+    func asMount(account: String) -> MountItem { MountItem(name: name, driveID: id, kind: kind, account: account) }
 }
 
 /// Caches and refreshes the short-lived access token.
@@ -98,7 +98,7 @@ struct DriveAPI {
     @discardableResult
     func call(_ method: String, _ path: String, _ query: [String: String] = [:],
               body: [String: Any]? = nil) async throws -> [String: Any] {
-        var c = URLComponents(string: "https://www.googleapis.com/drive/v3/" + path)!
+        var c = URLComponents(string: Google.api + "/drive/v3/" + path)!
         c.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
         // URLComponents leaves "+" alone, and Google reads a bare "+" as a space.
         c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
