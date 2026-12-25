@@ -13,11 +13,22 @@ final class AppState: ObservableObject {
     @Published var busy: String?
     @Published var errorMessage: String?
     @Published var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @Published private(set) var signingIn = false
+    /// Saved changes the drive will pick up later, because restarting now would
+    /// interrupt this (a file that is open, or an unzip).
+    @Published private(set) var waitingFor: String?
 
     private var lastMB: Int?
     private var lastTime = Date()
     private var timer: Timer?
+    private var polling = false
+    private var checkedVersion = false
     private var tokens: [String: TokenProvider] = [:]
+    private var signInTask: Task<Void, Never>?
+    private var restartTask: Task<Void, Never>?
+    private var restarting = false
+    private var changedAgain = false // while restarting
+    @Published private var seenProblem = Date().timeIntervalSince1970 // older ones aren't news
 
     var accounts: [Account] { config.accounts ?? [] }
     var signedIn: Bool { !accounts.isEmpty }
@@ -29,6 +40,7 @@ final class AppState: ObservableObject {
         return (p.hasPrefix("/Applications/") || p.hasPrefix(Paths.home.path + "/Applications/"))
             && !p.contains("AppTranslocation")
     }
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
 
     init() {
         LegacyNames.migrate() // before reading the config: it may move it
@@ -61,23 +73,47 @@ final class AppState: ObservableObject {
         if let b = busy { return b }
         if authProblem { return "Sign-in needed" }
         if needsSetup { return "Setup needed" }
-        return mounted ? "Mounted" : "Not mounted"
-    }
-
-    func refresh() {
-        Task.detached(priority: .utility) {
-            let m = Engine.isMounted()
-            let st = await Engine.status()
-            let auth = Engine.logShowsAuthError()
-            await MainActor.run { self.apply(mounted: m, status: st, auth: auth) }
+        if mounted { return "Mounted" }
+        switch status?.state {
+        case "starting": return "Starting…"
+        case "waiting": return "Waiting for Google Drive…"
+        default: return "Not mounted"
         }
     }
 
-    private func apply(mounted m: Bool, status st: EngineStatus?, auth: Bool) {
+    /// What last kept a player from getting its data, if the person hasn't dismissed it.
+    var lastProblem: String? {
+        guard let p = status?.problem, p.at > seenProblem else { return nil }
+        return p.text
+    }
+
+    func dismissProblem() { seenProblem = status?.problem?.at ?? seenProblem }
+
+    /// Why an item in Finder can't be opened, as the engine found when it started.
+    func problem(_ m: MountItem) -> String? {
+        let acct = m.account ?? accounts.first?.id
+        return status?.unavailable_items?.first { $0.id == m.driveID && $0.account == acct }?.error
+    }
+
+    func refresh() {
+        guard !polling else { return }
+        polling = true
+        Task.detached(priority: .utility) {
+            let m = Engine.isMounted()
+            let st = await Engine.status()
+            await MainActor.run {
+                self.polling = false
+                self.apply(mounted: m, status: st)
+            }
+        }
+    }
+
+    private func apply(mounted m: Bool, status st: EngineStatus?) {
         // Assign only on change: every @Published write redraws the windows.
         if mounted != m { mounted = m }
-        let someAccountFailed = st?.accounts?.contains { !$0.ok } ?? false
-        let problem = signedIn && !config.mounts.isEmpty && ((auth && !m) || someAccountFailed)
+        let expired = st?.state == "sign_in" || (st?.accounts ?? []).contains { $0.sign_in_needed == true }
+            || accounts.contains { Store.loadRefreshToken(from: $0.tokenURL) == nil }
+        let problem = signedIn && !config.mounts.isEmpty && expired
         if authProblem != problem { authProblem = problem }
         let now = Date()
         var speed = 0.0
@@ -91,6 +127,13 @@ final class AppState: ObservableObject {
         if status != st { status = st }
         let fuse = FuseT.installed
         if fuseInstalled != fuse { fuseInstalled = fuse }
+
+        if let st, !checkedVersion, inApplications, !needsSetup, !restarting {
+            // The app was updated, but the engine from before is still running.
+            checkedVersion = true
+            if st.version != Self.version { applyConfig() }
+        }
+        if waitingFor != nil { applyConfig() }
     }
 
     // MARK: - Google accounts
@@ -121,12 +164,14 @@ final class AppState: ObservableObject {
 
     /// The engine's last word on this account: nil when fine (or not running).
     func problem(_ a: Account) -> String? {
+        if Store.loadRefreshToken(from: a.tokenURL) == nil { return "Sign-in missing" }
         guard let s = status?.accounts?.first(where: { $0.id == a.id }), !s.ok else { return nil }
-        let e = s.error ?? ""
-        if e.contains("invalid_grant") || e.contains("expired or revoked") || e.contains("unauthorized") {
-            return "Sign-in expired"
-        }
-        return "Can't reach this account"
+        return s.sign_in_needed == true ? "Sign-in expired" : "Can't reach Google Drive"
+    }
+
+    func needsSignIn(_ a: Account) -> Bool {
+        Store.loadRefreshToken(from: a.tokenURL) == nil
+            || status?.accounts?.first { $0.id == a.id }?.sign_in_needed == true
     }
 
     func api(_ a: Account) -> DriveAPI? {
@@ -137,16 +182,18 @@ final class AppState: ObservableObject {
         return DriveAPI(tokens: t)
     }
 
-    /// Adds a Google account, or signs an existing one in again (to renew it or
-    /// to switch between read-only and full access).
-    func signIn(write: Bool = true, again existing: Account? = nil) {
+    /// Adds a Google account, or signs an existing one in again (to renew it or to
+    /// switch between read-only and full access, which is picked on Google's page).
+    func signIn(again existing: Account? = nil) {
+        guard !signingIn else { return }
         busy = "Waiting for Google sign-in…"
         errorMessage = nil
-        Task {
-            defer { busy = nil }
+        signingIn = true
+        signInTask = Task {
+            defer { busy = nil; signingIn = false }
             do {
                 let t = try await GoogleAuth.signIn(clientID: clientID, clientSecret: clientSecret,
-                                                    write: write, loginHint: existing?.email)
+                                                    loginHint: existing?.email)
                 guard let rt = t.refreshToken else {
                     throw GoogleAuth.AuthError.exchange("Google didn't return a refresh token. Try again.")
                 }
@@ -173,12 +220,15 @@ final class AppState: ObservableObject {
                 }
                 config.accounts = list
                 authProblem = false
-                try saveAndRestart()
+                saveAndRestart()
+            } catch is CancellationError {
             } catch {
                 errorMessage = error.localizedDescription
             }
         }
     }
+
+    func cancelSignIn() { signInTask?.cancel() }
 
     /// Forgets an account and takes its items out of Finder.
     func removeAccount(_ a: Account) {
@@ -187,12 +237,7 @@ final class AppState: ObservableObject {
         config.accounts = accounts.filter { $0.id != a.id }
         tokens[a.id] = nil
         Store.deleteToken(at: a.tokenURL)
-        if accounts.isEmpty {
-            Engine.remove()
-            try? Store.save(config)
-        } else {
-            persist()
-        }
+        saveAndRestart()
     }
 
     func setCustomClient(id: String, secret: String) {
@@ -205,29 +250,24 @@ final class AppState: ObservableObject {
         config.accounts = []
         config.mounts = []
         tokens = [:]
-        Engine.remove()
-        try? Store.save(config)
+        saveAndRestart()
     }
 
     // MARK: - Mounts
 
-    func isMounted(_ id: String) -> Bool { config.mounts.contains { $0.id == id } }
+    func isAdded(_ item: DriveItem, account: Account) -> Bool {
+        items(of: account).contains { $0.driveID == item.id }
+    }
 
     func add(_ item: DriveItem, account: Account) {
-        guard !isMounted(item.id) else { return }
+        guard !isAdded(item, account: account) else { return }
         config.mounts.append(item.asMount(account: account.id))
-        persist()
+        saveAndRestart()
     }
 
     func remove(_ m: MountItem) {
         config.mounts.removeAll { $0.id == m.id }
-        persist()
-    }
-
-    func rename(_ m: MountItem, to name: String) {
-        guard let i = config.mounts.firstIndex(of: m), !name.isEmpty else { return }
-        config.mounts[i].name = name
-        persist()
+        saveAndRestart()
     }
 
     func addLink(_ link: String, account: Account) async {
@@ -236,37 +276,108 @@ final class AppState: ObservableObject {
     }
 
     func setCache(_ gb: Int) {
+        guard gb != config.cache_max_gb else { return }
         config.cache_max_gb = gb
-        persist()
+        saveAndRestart()
     }
 
-    private func persist() {
-        do { try saveAndRestart() } catch { errorMessage = error.localizedDescription }
-    }
+    // MARK: - The engine
 
-    /// Writes config.json (with the active OAuth client) and restarts the engine.
-    private func saveAndRestart() throws {
+    /// Writes config.json (with the active OAuth client) and has the drive pick it
+    /// up. Several changes in a row, like adding three folders, make one restart.
+    private func saveAndRestart() {
         if config.custom_client != true {
             config.client_id = Secrets.clientID
             config.client_secret = Secrets.clientSecret
         }
-        try Store.save(config)
-        guard signedIn, fuseInstalled else { return }
-        busy = "Restarting…"
-        Task.detached {
-            if await self.config.mounts.isEmpty { Engine.remove() } else { try? Engine.start() }
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            await MainActor.run { self.busy = nil; self.refresh() }
+        do { try Store.save(config) } catch {
+            errorMessage = "Couldn't save your settings: \(error.localizedDescription)"
+            return
+        }
+        restartTask?.cancel()
+        restartTask = Task {
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            if !Task.isCancelled { applyConfig() }
         }
     }
 
-    func restart() {
-        busy = "Restarting…"
-        Task.detached {
-            try? Engine.start()
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            await MainActor.run { self.busy = nil; self.refresh() }
+    /// Restarts the engine unless that would interrupt someone; then as soon as it no longer does.
+    private func applyConfig() {
+        guard fuseInstalled else { return }
+        guard !restarting else { changedAgain = true; return }
+        Task {
+            // With nothing left to show there is nothing to wait for: it goes at once.
+            let interrupted = signedIn && !config.mounts.isEmpty ? await interrupts() : nil
+            if waitingFor != interrupted { waitingFor = interrupted }
+            if interrupted == nil { runEngine() }
         }
+    }
+
+    /// What a restart would break off: a file that is open in a player, or an unzip.
+    private func interrupts() async -> String? {
+        if let f = await Engine.status()?.playing.first { return "“\(f)” is open" }
+        if let j = await Engine.jobs()?.first(where: \.running) { return "“\(j.zip)” is being unzipped" }
+        return nil
+    }
+
+    private func runEngine() {
+        guard !restarting else { return }
+        restarting = true
+        waitingFor = nil
+        busy = "Restarting…"
+        let wanted = signedIn && !config.mounts.isEmpty
+        Task.detached {
+            var failure: String?
+            if wanted {
+                do { try Engine.start() } catch { failure = error.localizedDescription }
+                // Up means mounted, or waiting for something the app shows (network, sign-in).
+                for _ in 0..<40 where failure == nil {
+                    if Engine.isMounted() { break }
+                    if let s = await Engine.status()?.state, s == "waiting" || s == "sign_in" { break }
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                }
+            } else {
+                Engine.remove()
+            }
+            await MainActor.run { [failure] in
+                self.restarting = false
+                self.busy = nil
+                if let failure { self.errorMessage = failure }
+                self.refresh()
+                if self.changedAgain { self.changedAgain = false; self.applyConfig() }
+            }
+        }
+    }
+
+    /// Restart from the menu: asks first when that breaks something off.
+    func restart() {
+        Task {
+            if await interrupts() != nil, !confirmed("Restart the drive?", "Restart") { return }
+            runEngine()
+        }
+    }
+
+    func restartNow() { runEngine() }
+
+    func unmountAll() {
+        Task {
+            if await interrupts() != nil, !confirmed("Unmount the drive?", "Unmount") { return }
+            waitingFor = nil // it's saved; the next Mount uses it
+            busy = "Unmounting…"
+            await Task.detached { Engine.stop() }.value
+            busy = nil
+            refresh()
+        }
+    }
+
+    private func confirmed(_ question: String, _ action: String) -> Bool {
+        let a = NSAlert()
+        a.messageText = question
+        a.informativeText = "A file on it is open, or a zip is being unpacked. That will stop."
+        a.addButton(withTitle: action)
+        a.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        return a.runModal() == .alertFirstButtonReturn
     }
 
     /// Refresh: the drive re-reads Google Drive, and Finder is told its folders changed.
@@ -275,10 +386,6 @@ final class AppState: ObservableObject {
             await Engine.refresh()
             NSWorkspace.shared.noteFileSystemChanged(Paths.mount.path)
         }
-    }
-
-    func unmountAll() {
-        Task.detached { Engine.stop(); await MainActor.run { self.refresh() } }
     }
 
     // MARK: - Misc
@@ -292,11 +399,17 @@ final class AppState: ObservableObject {
     }
 
     func openInFinder(_ m: MountItem? = nil) {
-        // With one item the mount root *is* that item; with several, each is a folder.
-        let single = config.mounts.count == 1 && config.mounts[0].kind != "file"
-        let url = (m == nil || single) ? Paths.mount
-            : Paths.mount.appendingPathComponent(m!.name.replacingOccurrences(of: "/", with: "／"))
-        NSWorkspace.shared.open(url)
+        guard let m, let acct = m.account ?? accounts.first?.id else {
+            NSWorkspace.shared.open(Paths.mount)
+            return
+        }
+        Task {
+            guard let url = await Engine.locate(account: acct, ids: [m.driveID]) else {
+                errorMessage = "Couldn't find “\(m.name)” in the drive. " + (problem(m).map { "Drive says: \($0)" } ?? "Try Restart in the menu bar.")
+                return
+            }
+            if m.kind == "file" { NSWorkspace.shared.activateFileViewerSelecting([url]) } else { NSWorkspace.shared.open(url) }
+        }
     }
 
     func openLog() { NSWorkspace.shared.open(Paths.log) }

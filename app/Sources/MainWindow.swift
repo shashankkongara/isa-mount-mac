@@ -12,6 +12,13 @@ struct MainWindow: View {
             if let err = state.errorMessage {
                 Banner(text: err, color: .red) { state.errorMessage = nil }
             }
+            if let what = state.waitingFor {
+                Banner(text: "Your changes are saved. The drive picks them up when it's free: \(what).",
+                       color: .orange, action: "Restart now") { state.restartNow() }
+            }
+            if let p = state.lastProblem {
+                Banner(text: p, color: .orange) { state.dismissProblem() }
+            }
             Group {
                 if !state.fuseInstalled {
                     FuseStep()
@@ -31,13 +38,14 @@ struct MainWindow: View {
 struct Banner: View {
     let text: String
     let color: Color
+    var action = "Dismiss"
     var dismiss: (() -> Void)?
     var body: some View {
         HStack(alignment: .top) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(color)
             Text(text).fixedSize(horizontal: false, vertical: true)
             Spacer()
-            if let dismiss { Button("Dismiss", action: dismiss).controlSize(.small) }
+            if let dismiss { Button(action, action: dismiss).controlSize(.small) }
         }
         .padding(10)
         .background(color.opacity(0.12))
@@ -87,12 +95,13 @@ struct SignInStep: View {
             StepHeader(step: "Step 2 of 3", title: "Sign in with Google",
                        text: "ISA Mount streams your Drive files, and lets Finder rename, move and make folders on Drive. Anything you delete goes to Drive's trash, where you can restore it.")
             Button {
-                state.signIn(write: true)
+                state.signIn()
             } label: {
                 Label(state.busy ?? "Sign in with Google", systemImage: "person.crop.circle.badge.checkmark")
                     .frame(minWidth: 260)
             }
             .controlSize(.large).buttonStyle(.borderedProminent).disabled(state.busy != nil)
+            if state.signingIn { Button("Cancel") { state.cancelSignIn() } }
             VStack(spacing: 4) {
                 Text("Your browser opens Google's sign-in page. You can add more accounts later.")
                 Text("If Google says the app isn't verified, click **Advanced → Go to GDriveMount**.")
@@ -103,9 +112,12 @@ struct SignInStep: View {
     }
 }
 
+enum ClientChange { case own, builtIn }
+
 final class ManageModel: ObservableObject {
     @Published var browsing: Account?
     @Published var removing: Account?
+    @Published var changingClient: ClientChange?
     @Published var linkAccount = ""
     @Published var link = ""
     @Published var adding = false
@@ -125,7 +137,7 @@ struct ManageView: View {
                 ForEach(state.accounts) { a in AccountRow(account: a, model: m) }
                 HStack(spacing: 12) {
                     Button {
-                        state.signIn(write: true)
+                        state.signIn()
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: "plus.circle.fill").font(.title2).foregroundStyle(.tint)
@@ -136,9 +148,9 @@ struct ManageView: View {
                         .padding(.vertical, 6)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain).disabled(state.busy != nil)
+                    if state.signingIn { Button("Cancel") { state.cancelSignIn() } }
                 }
-                .disabled(state.busy != nil)
             } header: {
                 Text("Google accounts")
             } footer: {
@@ -162,6 +174,9 @@ struct ManageView: View {
                         VStack(alignment: .leading) {
                             Text(item.name)
                             Text(caption(item)).font(.caption).foregroundStyle(.secondary)
+                            if let p = state.problem(item) {
+                                Text("Can't be opened: \(p)").font(.caption).foregroundStyle(.orange)
+                            }
                         }
                         Spacer()
                         Button { state.openInFinder(item) } label: { Image(systemName: "folder") }
@@ -252,10 +267,10 @@ struct ManageView: View {
                     TextField("Client ID", text: $m.customID)
                     SecureField("Client secret", text: $m.customSecret)
                     HStack {
-                        Button("Use my client") { state.setCustomClient(id: m.customID, secret: m.customSecret) }
+                        Button("Use my client") { m.changingClient = .own }
                             .disabled(m.customID.isEmpty || m.customSecret.isEmpty)
                         if state.config.custom_client == true {
-                            Button("Back to built-in client") { state.setCustomClient(id: "", secret: "") }
+                            Button("Back to built-in client") { m.changingClient = .builtIn }
                         }
                         Spacer()
                         Button("Restart engine") { state.restart() }
@@ -272,6 +287,18 @@ struct ManageView: View {
             Button("Remove Account", role: .destructive) { state.removeAccount(a) }
         } message: { a in
             Text("Its \(state.items(of: a).count) item(s) leave Finder. Nothing is deleted on Google Drive.")
+        }
+        .confirmationDialog("Change the Google client?",
+                            isPresented: Binding(get: { m.changingClient != nil }, set: { if !$0 { m.changingClient = nil } }),
+                            presenting: m.changingClient) { change in
+            Button("Change and Sign Out", role: .destructive) {
+                switch change {
+                case .own: state.setCustomClient(id: m.customID, secret: m.customSecret)
+                case .builtIn: state.setCustomClient(id: "", secret: "")
+                }
+            }
+        } message: { _ in
+            Text("Every account is signed out and everything leaves Finder, so you sign in and choose your drives again. Nothing is deleted on Google Drive.")
         }
     }
 
@@ -325,16 +352,16 @@ struct AccountRow: View {
                 .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            if state.problem(account) != nil {
-                Button("Sign in again") { state.signIn(write: account.canWrite, again: account) }
+            if state.needsSignIn(account) {
+                Button("Sign in again") { state.signIn(again: account) }
                     .disabled(state.busy != nil)
             }
             Button("Browse…") { model.browsing = account }
             Menu {
                 if !account.canWrite {
-                    Button("Allow organising files…") { state.signIn(write: true, again: account) }
+                    Button("Allow organising files…") { state.signIn(again: account) }
                 }
-                Button("Sign in again…") { state.signIn(write: account.canWrite, again: account) }
+                Button("Sign in again…") { state.signIn(again: account) }
                 Divider()
                 Button("Remove account…", role: .destructive) { model.removing = account }
             } label: {

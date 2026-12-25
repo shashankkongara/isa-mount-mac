@@ -212,11 +212,7 @@ func startEngine(t *testing.T, c *cloud, accounts []map[string]any, mounts []map
 			t.Error("the engine did not stop when asked to")
 			m.cmd.Process.Kill()
 			<-m.exited
-			if runtime.GOOS == "darwin" {
-				exec.Command("/sbin/umount", "-f", m.mnt).Run()
-			} else {
-				exec.Command("fusermount", "-uz", m.mnt).Run()
-			}
+			forceUnmount(m.mnt)
 		}
 		if t.Failed() {
 			t.Logf("engine log:\n%s", m.log.String())

@@ -21,18 +21,19 @@ enum GoogleAuth {
     }
 
     enum AuthError: LocalizedError {
-        case denied(String), timedOut, exchange(String)
+        case denied(String), timedOut, exchange(String), revoked
         var errorDescription: String? {
             switch self {
             case .denied(let e): return "Google sign-in was cancelled (\(e))."
             case .timedOut: return "Google sign-in timed out. Try again."
             case .exchange(let e): return "Google sign-in failed: \(e)"
+            case .revoked: return "This Google sign-in has expired. Sign in again under Accounts & Settings."
             }
         }
     }
 
-    static func signIn(clientID: String, clientSecret: String, write: Bool,
-                       loginHint: String? = nil) async throws -> Tokens {
+    /// Cancelling the task ends the wait for the browser.
+    static func signIn(clientID: String, clientSecret: String, loginHint: String? = nil) async throws -> Tokens {
         let verifier = randomURLSafe(64)
         let challenge = base64url(Data(SHA256.hash(data: Data(verifier.utf8))))
         let state = randomURLSafe(24)
@@ -79,6 +80,7 @@ enum GoogleAuth {
         let (data, resp) = try await URLSession.shared.data(for: req)
         let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
         guard (resp as? HTTPURLResponse)?.statusCode == 200, let access = obj["access_token"] as? String else {
+            if obj["error"] as? String == "invalid_grant", form["grant_type"] == "refresh_token" { throw AuthError.revoked }
             let msg = (obj["error_description"] as? String) ?? (obj["error"] as? String)
                 ?? String(decoding: data, as: UTF8.self)
             throw AuthError.exchange(msg)
@@ -145,10 +147,14 @@ final class LoopbackServer: @unchecked Sendable {
     }
 
     func waitForCode() async throws -> String {
-        try await withCheckedThrowingContinuation { cont in
-            queue.async {
-                if let r = self.result { cont.resume(with: r) } else { self.waiter = cont }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                queue.async {
+                    if let r = self.result { cont.resume(with: r) } else { self.waiter = cont }
+                }
             }
+        } onCancel: {
+            queue.async { self.deliver(.failure(CancellationError())) }
         }
     }
 
@@ -172,19 +178,16 @@ final class LoopbackServer: @unchecked Sendable {
 
             var body = "<h2>ISA Mount</h2><p>Nothing to see here.</p>"
             var status = "404 Not Found"
-            if let err = q("error") {
+            if q("state") != self.state {
+                // Not Google's answer to this sign-in (an old tab, a favicon, another program): keep waiting.
+            } else if let err = q("error") {
                 status = "200 OK"
                 body = page("Sign-in cancelled", "You can close this tab and try again in ISA Mount.")
                 self.deliver(.failure(GoogleAuth.AuthError.denied(err)))
             } else if let code = q("code") {
                 status = "200 OK"
-                if q("state") == self.state {
-                    body = page("You're signed in", "You can close this tab and go back to ISA Mount.")
-                    self.deliver(.success(code))
-                } else {
-                    body = page("Sign-in failed", "Security check failed. Please try again.")
-                    self.deliver(.failure(GoogleAuth.AuthError.denied("state mismatch")))
-                }
+                body = page("You're signed in", "You can close this tab and go back to ISA Mount.")
+                self.deliver(.success(code))
             }
             let resp = "HTTP/1.1 \(status)\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
             conn.send(content: resp.data(using: .utf8), completion: .contentProcessed { _ in conn.cancel() })

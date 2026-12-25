@@ -18,6 +18,8 @@ struct Shell: View {
             }
         }
         .onAppear { store.attach(state) }
+        .onChange(of: state.config.mounts) { store.placesChanged() }
+        .onChange(of: state.accounts) { store.placesChanged() }
     }
 }
 
@@ -32,7 +34,7 @@ struct Sidebar: View {
                     Label(m.name, systemImage: m.symbol)
                         .tag(Place.folder(m.id))
                         .dropDestination(for: String.self) { ids, _ in
-                            store.move(ids: ids, into: m.id, name: m.name)
+                            store.move(ids: ids, into: m)
                             return true
                         }
                 }
@@ -82,6 +84,7 @@ struct FileBrowserView: View {
                 UnzipBanner(store: store, job: j)
                 Divider()
             }
+            UploadBanner(uploads: .shared)
             HStack(spacing: 0) {
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -493,18 +496,6 @@ struct StatusBar: View {
                 Text(store.statusText).foregroundStyle(.secondary)
             }
             Spacer()
-            ForEach(store.transfers) { t in
-                HStack(spacing: 5) {
-                    Image(systemName: t.failed == nil ? "arrow.up.circle" : "exclamationmark.circle")
-                        .foregroundStyle(t.failed == nil ? Color.accentColor : .red)
-                    Text(t.name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 140)
-                    if t.failed == nil {
-                        ProgressView(value: t.progress).frame(width: 60)
-                    } else {
-                        Button("Dismiss") { store.clearFailedTransfers() }.controlSize(.mini)
-                    }
-                }
-            }
             if !store.canWrite, store.account != nil {
                 Label("Read-only", systemImage: "lock").foregroundStyle(.secondary)
                     .help("Choose “Allow organising files…” under Accounts & Settings to rename, move and delete here.")
@@ -584,7 +575,7 @@ struct PromptSheet: View {
             List {
                 if m.path.isEmpty {
                     ForEach(store.mounts.filter { $0.account == store.account?.id || $0.account == nil }) { mt in
-                        folderRow(mt.name, symbol: mt.symbol) { m.path = [Crumb(id: mt.id, name: mt.name)]; loadFolders() }
+                        folderRow(mt.name, symbol: mt.symbol) { m.path = [Crumb(id: mt.driveID, name: mt.name)]; loadFolders() }
                     }
                 } else {
                     if m.folders.isEmpty && !m.loading { Text("No folders inside").foregroundStyle(.secondary) }
@@ -690,6 +681,58 @@ struct BrowserCommands: Commands {
             Divider()
             Button(store.grid ? "As List" : "As Thumbnails") { store.grid.toggle() }.keyboardShortcut("1", modifiers: .command)
         }
+    }
+}
+
+/// Uploads under way, and those that didn't make it, across the top of the browser.
+struct UploadBanner: View {
+    @ObservedObject var uploads: Uploads
+
+    var body: some View {
+        if uploads.unfinished > 0 {
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.up.circle").font(.title2).foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text(uploads.totalFiles == 1 ? "Uploading “\(uploads.active[0].name)”" : "Uploading \(uploads.totalFiles) files")
+                            .font(.headline).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text(String(format: "%.0f%%", uploads.progress * 100)).font(.headline).monospacedDigit()
+                    }
+                    ProgressView(value: uploads.progress)
+                    Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+                Button("Stop") { uploads.cancelAll() }
+                    .help("Stop uploading. Files that already arrived stay on Google Drive.")
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(Color.accentColor.opacity(0.08))
+            Divider()
+        }
+        if let f = uploads.failed.first {
+            HStack {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text((uploads.failed.count == 1 ? "“\(f.name)” wasn't uploaded: "
+                      : "\(uploads.failed.count) uploads failed. “\(f.name)”: ") + (f.failure ?? ""))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                if !uploads.failed.allSatisfy(\.isFolder) { Button("Try Again") { uploads.retry() } }
+                Button("Dismiss") { uploads.clearFailed() }
+            }
+            .controlSize(.small)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(.orange.opacity(0.12))
+            Divider()
+        }
+    }
+
+    private var detail: String {
+        var parts = ["\(Fmt.size(uploads.sentBytes)) of \(Fmt.size(uploads.totalBytes))"]
+        if uploads.totalFiles > 1 {
+            parts.append("\(uploads.unfinished) to go")
+            if let now = uploads.active.first(where: { $0.state == .running }) { parts.append(now.name) }
+        }
+        return parts.joined(separator: " · ")
     }
 }
 

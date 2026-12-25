@@ -30,9 +30,14 @@ struct Account: Codable, Identifiable, Hashable {
 /// One top-level item under ~/ISA Mount.
 struct MountItem: Codable, Identifiable, Hashable {
     var name: String
-    var id: String
+    var driveID: String // "root" for My Drive
     var kind: String // "my_drive" | "shared_drive" | "folder" | "file"
     var account: String? // Account.id; nil = the first account
+
+    enum CodingKeys: String, CodingKey { case name, driveID = "id", kind, account }
+
+    /// Drive's ID alone won't do: every account has a "root".
+    var id: String { "\(account ?? "")/\(driveID)" }
 
     var symbol: String { kindSymbol(kind) }
     var kindLabel: String {

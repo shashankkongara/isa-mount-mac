@@ -35,8 +35,6 @@ type gfs struct {
 	junkFiles map[string]*junkFile
 	junkFh    map[uint64]string
 	junkBytes int
-
-	ready func() // called once the drive is mounted
 }
 
 type junkFile struct {
@@ -77,12 +75,6 @@ func errno(err error) int {
 	}
 	log.Printf("fs error: %v", err)
 	return -fuse.EIO
-}
-
-func (g *gfs) Init() {
-	if g.ready != nil {
-		g.ready()
-	}
 }
 
 // macOS probes lots of metadata files that never exist on Drive.
@@ -437,13 +429,19 @@ func (g *gfs) Chmod(path string, mode uint32) int         { return g.okIfWritabl
 func (g *gfs) Chown(path string, uid, gid uint32) int     { return g.okIfWritable(path) }
 func (g *gfs) Utimens(path string, t []fuse.Timespec) int { return g.okIfWritable(path) }
 
-func mount(e *Engine, t *Tree, writable bool, mountpoint string, opts []string, ready func()) bool {
+func mount(e *Engine, t *Tree, writable bool, mountpoint string, opts []string) bool {
 	label := t.Label()
-	g := newGFS(e, t, writable)
-	g.ready = ready
-	host := fuse.NewFileSystemHost(g)
+	host := fuse.NewFileSystemHost(newGFS(e, t, writable))
 	host.SetCapReaddirPlus(true)
-	onSignal(func() { host.Unmount() })
+	onSignal(func() {
+		// Asked to stop while the mount is still being made, FUSE-T never comes back.
+		time.AfterFunc(5*time.Second, func() {
+			log.Printf("unmounting takes too long: forcing it")
+			forceUnmount(mountpoint)
+			os.Exit(0)
+		})
+		host.Unmount()
+	})
 	args := []string{"-o", "fsname=isamount"}
 	if !writable {
 		args = append(args, "-o", "ro")

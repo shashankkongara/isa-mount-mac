@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -126,7 +127,11 @@ func main() {
 			}
 		}
 	}()
-	if !mount(e, t, writable, *mnt, opts, func() { ctl.state.Store("mounted") }) {
+	go func() {
+		awaitMount(*mnt)
+		ctl.state.Store("mounted")
+	}()
+	if !mount(e, t, writable, *mnt, opts) {
 		log.Fatal("mount failed")
 	}
 	e.Close()
@@ -185,15 +190,31 @@ func listen(addr string) (l net.Listener, err error) {
 	return nil, err
 }
 
+// awaitMount returns once mnt is a file system of its own. FUSE says it is ready
+// earlier: macOS still has to mount what FUSE-T serves.
+func awaitMount(mnt string) {
+	for {
+		var in, out syscall.Stat_t
+		if syscall.Stat(mnt, &in) == nil && syscall.Stat(filepath.Dir(mnt), &out) == nil && in.Dev != out.Dev {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 // clearStaleMount removes what an engine that crashed left at the mount point;
 // macOS would refuse to mount over it.
 func clearStaleMount(mnt string) {
-	if runtime.GOOS != "darwin" {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if exec.CommandContext(ctx, "/sbin/umount", "-f", mnt).Run() == nil {
+	if runtime.GOOS == "darwin" && forceUnmount(mnt) == nil {
 		log.Printf("removed a leftover mount at %s", mnt)
 	}
+}
+
+func forceUnmount(mnt string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	if runtime.GOOS == "darwin" {
+		return exec.CommandContext(ctx, "/sbin/umount", "-f", mnt).Run()
+	}
+	return exec.CommandContext(ctx, "fusermount", "-uz", mnt).Run()
 }

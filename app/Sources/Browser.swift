@@ -171,7 +171,7 @@ struct BrowserSheet: View {
 
     @ViewBuilder
     private func addButton(_ item: DriveItem, title: String) -> some View {
-        if state.isMounted(item.id) {
+        if state.isAdded(item, account: account) {
             Label("Added", systemImage: "checkmark").foregroundStyle(.green).font(.callout)
         } else {
             Button(title) { state.add(item, account: account) }.controlSize(.small)

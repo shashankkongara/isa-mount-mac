@@ -95,6 +95,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false // handled
     }
 
+    /// Uploads run in the app itself, so quitting would end them.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let left = MainActor.assumeIsolated { Uploads.shared.unfinished }
+        guard left > 0 else { return .terminateNow }
+        let a = NSAlert()
+        a.messageText = "Quit while \(left) upload\(left == 1 ? " is" : "s are") still running?"
+        a.informativeText = "What isn't finished won't be on Google Drive. The drive in Finder stays mounted either way."
+        a.addButton(withTitle: "Keep Uploading")
+        a.addButton(withTitle: "Quit")
+        NSApp.activate(ignoringOtherApps: true)
+        return a.runModal() == .alertFirstButtonReturn ? .terminateCancel : .terminateNow
+    }
+
     /// Closing the window keeps ISA Mount running in the menu bar.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
