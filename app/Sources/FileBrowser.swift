@@ -457,7 +457,7 @@ struct InfoPanel: View {
                             Label(f.isVideo ? "Play" : "Open", systemImage: f.isVideo ? "play.fill" : "arrow.up.forward.app")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.borderedProminent).mainButton()
+                        .mainButton()
                     }
                     VStack(alignment: .leading, spacing: 7) {
                         row("Kind", f.kind)

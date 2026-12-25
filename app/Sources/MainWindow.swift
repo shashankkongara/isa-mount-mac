@@ -82,7 +82,7 @@ struct FuseStep: View {
                 Label(state.busy ?? "Download and install FUSE-T", systemImage: "arrow.down.circle")
                     .frame(minWidth: 260)
             }
-            .controlSize(.large).buttonStyle(.borderedProminent).mainButton().disabled(state.busy != nil)
+            .controlSize(.large).mainButton().disabled(state.busy != nil)
             Text("Finish the installer that opens, then come back here. This page moves on by itself.")
                 .font(.callout).foregroundStyle(.secondary)
         }
@@ -102,7 +102,7 @@ struct SignInStep: View {
                 Label(state.busy ?? "Sign in with Google", systemImage: "person.crop.circle.badge.checkmark")
                     .frame(minWidth: 260)
             }
-            .controlSize(.large).buttonStyle(.borderedProminent).mainButton().disabled(state.busy != nil)
+            .controlSize(.large).mainButton().disabled(state.busy != nil)
             if state.signingIn { Button("Cancel") { state.cancelSignIn() } }
             VStack(spacing: 4) {
                 Text("Your browser opens Google's sign-in page. You can add more accounts later.")

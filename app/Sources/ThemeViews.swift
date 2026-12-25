@@ -70,7 +70,9 @@ private struct Surface: ViewModifier {
 
 private struct MainButton: ViewModifier {
     @Environment(\.palette) private var palette
-    func body(content: Content) -> some View { content.tint(palette?.button.color) }
+    func body(content: Content) -> some View {
+        content.buttonStyle(.borderedProminent).tint(palette?.button.color)
+    }
 }
 
 private struct PlainRows: ViewModifier {
@@ -122,12 +124,15 @@ struct AppearanceSection: View {
                         Button("Reset Colors") { themes.reset() }
                             .controlSize(.small).disabled(!themes.isChanged(themes.theme))
                     }
-                    HStack(spacing: 18) {
+                    HStack(spacing: 16) {
                         ForEach(Palette.Part.allCases) { part in
-                            ColorPicker(part.title, selection: Binding(
-                                get: { colors[part].color },
-                                set: { if let c = RGB($0) { themes.set(part, to: c) } }), supportsOpacity: false)
-                                .font(.callout).fixedSize()
+                            HStack(spacing: 6) {
+                                Text(part.title).font(.callout).lineLimit(1).fixedSize()
+                                ColorPicker(part.title, selection: Binding(
+                                    get: { colors[part].color },
+                                    set: { if let c = RGB($0) { themes.set(part, to: c) } }), supportsOpacity: false)
+                                    .labelsHidden()
+                            }
                         }
                         Spacer(minLength: 0)
                     }

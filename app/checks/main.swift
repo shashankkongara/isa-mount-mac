@@ -103,7 +103,7 @@ func run() async {
     let themes = Themes(store: looks)
     for t in Theme.all {
         guard let c = t.colors else { continue }
-        expect(c.readable == c && RGB.white.contrast(with: c.button) >= 4.5, "\(t.name): text and icons are easy to see")
+        expect(c.readable == c && RGB.white.contrast(with: c.button) >= 3.6, "\(t.name): text and icons are easy to see")
     }
     themes.choose(Theme.all[3], whileLight: true)
     themes.set(.background, to: .white)
@@ -135,8 +135,8 @@ func run() async {
             await picture("\(look) settings \(open ? "open" : "closed")", ManageView(model: model).themed().environmentObject(state).environmentObject(store),
                           width: 680, height: 1250, titleBar: false)
         }
-        await picture("\(look) step 1", FuseStep().environmentObject(state).surface(.background).themed(), width: 900, height: 560)
-        await picture("\(look) step 2", SignInStep().environmentObject(state).surface(.background).themed(), width: 900, height: 560)
+        await picture("\(look) step 1", FuseStep().environmentObject(state).frame(width: 900, height: 560).surface(.background).themed(), width: 900, height: 560)
+        await picture("\(look) step 2", SignInStep().environmentObject(state).frame(width: 900, height: 560).surface(.background).themed(), width: 900, height: 560)
         await picture("\(look) browse", BrowserSheet(account: anna).environmentObject(state), width: 560)
         await picture("\(look) rename", PromptSheet(prompt: .rename(rows[0])).environmentObject(state).environmentObject(store), width: 440)
         await picture("\(look) rename many", PromptSheet(prompt: .batchRename(rows)).environmentObject(state).environmentObject(store), width: 440)

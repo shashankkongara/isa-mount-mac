@@ -121,15 +121,14 @@ struct BrowserSheet: View {
                         }
                         ForEach(results) { row($0) }
                     } else if m.path.isEmpty {
-                        Section("My Drive") { row(myDrive) }
-                        Section("Shared drives") {
-                            if m.sharedDrives.isEmpty && !m.loading { Text("None").foregroundStyle(.secondary) }
-                            ForEach(m.sharedDrives) { row($0) }
-                        }
-                        Section("Shared with me") {
-                            if m.sharedWithMe.isEmpty && !m.loading { Text("None").foregroundStyle(.secondary) }
-                            ForEach(m.sharedWithMe) { row($0) }
-                        }
+                        heading("My Drive")
+                        row(myDrive)
+                        heading("Shared drives")
+                        if m.sharedDrives.isEmpty && !m.loading { Text("None").foregroundStyle(.secondary) }
+                        ForEach(m.sharedDrives) { row($0) }
+                        heading("Shared with me")
+                        if m.sharedWithMe.isEmpty && !m.loading { Text("None").foregroundStyle(.secondary) }
+                        ForEach(m.sharedWithMe) { row($0) }
                     } else {
                         if m.children.isEmpty && !m.loading {
                             Text("This folder is empty.").foregroundStyle(.secondary)
@@ -156,6 +155,13 @@ struct BrowserSheet: View {
         .surface(.background)
         .themed()
         .onAppear { m.load(api) }
+    }
+
+    // Not a section header: macOS puts its own gray behind those.
+    private func heading(_ title: String) -> some View {
+        Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            .padding(.top, 8).listRowSeparator(.hidden)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func row(_ item: DriveItem) -> some View {
