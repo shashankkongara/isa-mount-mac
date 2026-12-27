@@ -14,8 +14,9 @@ func testControl(t *testing.T) *control {
 	b := map[string]*Backend{"a": {Lister: m, W: m, CanWrite: true}}
 	e, _, _ := newTestEngine(t, 1<<20, 1<<20)
 	c := newControl(newAccountHealth([]Account{{ID: "a", Email: "a@x"}}))
-	c.drive.Store(&running{e: e,
-		t: NewTree(b, []Mount{{Name: "Team", ID: "D1", Account: "a"}, {Name: "B", ID: "D1", Account: "b"}}, time.Hour),
+	c.keeps = NewKeeps(t.TempDir(), func(string) keepDrive { return nil }, c.down)
+	tree := NewTree(b, []Mount{{Name: "Team", ID: "D1", Account: "a"}, {Name: "B", ID: "D1", Account: "b"}}, time.Hour)
+	c.drive.Store(&running{e: e, t: tree, up: NewUploads(t.TempDir(), nil, tree),
 		u: NewUnzipper(func(string) zipDrive { return nil }, nil)})
 	return c
 }
@@ -42,6 +43,12 @@ func TestControlOnlyAnswersThisMac(t *testing.T) {
 		{"POST", "/unzip?account=x&id=y&parent=z", map[string]string{"X-ISA-Mount": "1", "Origin": "https://evil.example"}, 403},
 		{"POST", "/unzip?account=x&id=y&parent=z", app, 400}, // allowed, but no such account
 		{"POST", "/jobs/cancel?id=nope", app, 404},
+		{"POST", "/keeps/add?account=x&id=y", nil, 403},
+		{"POST", "/keeps/add?account=x&id=y", app, 400},
+		{"POST", "/keeps/remove?id=nope", app, 200},
+		{"GET", "/limit?mb=5", app, 403},
+		{"POST", "/limit?mb=x", app, 400},
+		{"POST", "/limit?mb=5", app, 200},
 	} {
 		r := httptest.NewRequest(c.method, c.url, nil)
 		r.Host = "127.0.0.1:5574"
@@ -79,6 +86,10 @@ func TestLocate(t *testing.T) {
 	var got struct{ Path string }
 	if code := get(t, c, "/locate?account=a&ids=D1,s,e", &got); code != 200 || got.Path != "/Team/Shows/E／01.mkv" {
 		t.Errorf("%d %q", code, got.Path)
+	}
+	var in map[string]string
+	if code := get(t, c, "/locate/in?account=a&ids=D1,s", &in); code != 200 || in["e"] != "/Team/Shows/E／01.mkv" || len(in) != 1 {
+		t.Errorf("%d %v", code, in)
 	}
 	if code := get(t, c, "/locate?account=a&ids=D1,nope", &got); code != 404 {
 		t.Errorf("missing file: %d", code)

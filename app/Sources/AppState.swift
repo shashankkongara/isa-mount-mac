@@ -54,6 +54,11 @@ final class AppState: ObservableObject {
         if signedIn, !config.mounts.isEmpty, inApplications, fuseInstalled {
             Task.detached { try? Engine.writePlist(); if !Engine.isLoaded { try? Engine.start() } }
         }
+        SpeedLimit.set(mb: config.limit_mb ?? 0)
+        AutoUpload.shared.start { [weak self] id in
+            guard let self, let a = self.accounts.first(where: { $0.id == id }) else { return nil }
+            return self.api(a)
+        }
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
@@ -122,6 +127,8 @@ final class AppState: ObservableObject {
             if dt > 0 { speed = max(0, Double(st.downloaded_mb - last) / dt) }
         }
         if abs(speed - speedMBs) > 0.05 { speedMBs = speed }
+        Keeps.shared.update(st?.keeps)
+        Transfers.shared.update(st)
         lastMB = st?.downloaded_mb
         lastTime = now
         if status != st { status = st }
@@ -287,6 +294,17 @@ final class AppState: ObservableObject {
         saveAndRestart()
     }
 
+    /// The speed limit works at once, without restarting the drive.
+    func setLimit(_ mb: Int) {
+        config.limit_mb = mb == 0 ? nil : mb
+        do { try Store.save(config) } catch { errorMessage = "Couldn't save your settings: \(error.localizedDescription)" }
+        SpeedLimit.set(mb: mb)
+        Task {
+            try? await Engine.ask("limit", ["mb": String(mb)])
+            Uploads.shared.limitChanged()
+        }
+    }
+
     // MARK: - The engine
 
     /// Writes config.json (with the active OAuth client) and has the drive pick it
@@ -319,10 +337,13 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// What a restart would break off: a file that is open in a player, or an unzip.
+    /// What a restart would break off: a file that is open in a player, one being
+    /// copied in, or an unzip. Uploads carry on afterwards.
     private func interrupts() async -> String? {
-        if let f = await Engine.status()?.playing.first { return "“\(f)” is open" }
-        if let j = await Engine.jobs()?.first(where: \.running) { return "“\(j.zip)” is being unzipped" }
+        let st = await Engine.status()
+        if let f = st?.playing.first { return "“\(f)” is open" }
+        if let f = st?.uploads?.writing?.first { return "“\(f)” is being copied" }
+        if let j = await Engine.jobs()?.first(where: \.running) { return "\(j.title) isn't finished" }
         return nil
     }
 
@@ -379,7 +400,7 @@ final class AppState: ObservableObject {
     private func confirmed(_ question: String, _ action: String) -> Bool {
         let a = NSAlert()
         a.messageText = question
-        a.informativeText = "A file on it is open, or a zip is being unpacked. That will stop."
+        a.informativeText = "A file on it is open or being copied, or a zip is being unpacked. That will stop."
         a.addButton(withTitle: action)
         a.addButton(withTitle: "Cancel")
         NSApp.activate(ignoringOtherApps: true)

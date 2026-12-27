@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,10 @@ type control struct {
 	// Set once the drive is up.
 	drive atomic.Pointer[running]
 
+	// There from the start: what is kept on this Mac needs no connection.
+	keeps    *Keeps
+	up, down *Limit
+
 	mu    sync.Mutex
 	items []itemProblem
 }
@@ -41,15 +46,21 @@ type itemProblem struct {
 }
 
 type running struct {
-	e *Engine
-	t *Tree
-	u *Unzipper
+	e  *Engine
+	t  *Tree
+	u  *Unzipper
+	up *Uploads
 }
 
 func newControl(h *accountHealth) *control {
-	c := &control{health: h}
+	c := &control{health: h, up: &Limit{}, down: &Limit{}}
 	c.state.Store("starting")
 	return c
+}
+
+func (c *control) setLimit(mb int64) {
+	c.up.Set(mb << 20)
+	c.down.Set(mb << 20)
 }
 
 // checkItem looks a picked item up on Drive and remembers it if it can't be
@@ -114,8 +125,13 @@ func (c *control) handler() http.Handler {
 		if d := c.drive.Load(); d != nil {
 			st = d.e.Status()
 			st.Listings = d.t.Listings.Load()
+			st.Uploads = d.up.Status()
 		}
 		st.Version, st.Pid = version, os.Getpid()
+		if c.keeps != nil {
+			st.Keeps = c.keeps.Status()
+		}
+		st.LimitMB = c.up.Rate() >> 20
 		st.State, st.Accounts = c.state.Load().(string), c.health.list()
 		c.mu.Lock()
 		st.Items = slices.Clone(c.items)
@@ -141,9 +157,37 @@ func (c *control) handler() http.Handler {
 			reply(w, map[string]string{"path": p})
 		}
 	})))
+	mux.HandleFunc("/locate/in", local(false, up(func(d *running, w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		paths, err := d.t.LocateIn(q.Get("account"), strings.Split(q.Get("ids"), ","))
+		if err != nil {
+			http.Error(w, friendlyError(err), http.StatusNotFound)
+			return
+		}
+		reply(w, paths)
+	})))
 	mux.HandleFunc("/unzip", local(true, up(func(d *running, w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		j, err := d.u.Start(q.Get("account"), q.Get("id"), q.Get("parent"), q.Get("folder"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		reply(w, map[string]string{"id": j.ID})
+	})))
+	// Several files and folders into one zip on Drive, or copied to another folder or account.
+	mux.HandleFunc("/zip", local(true, up(func(d *running, w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		j, err := d.u.Zip(q.Get("account"), strings.Split(q.Get("ids"), ","), q.Get("parent"), q.Get("name"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		reply(w, map[string]string{"id": j.ID})
+	})))
+	mux.HandleFunc("/copy", local(true, up(func(d *running, w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		j, err := d.u.Copy(q.Get("account"), strings.Split(q.Get("ids"), ","), q.Get("to"), q.Get("parent"))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -160,5 +204,45 @@ func (c *control) handler() http.Handler {
 		}
 		w.Write([]byte("ok\n"))
 	})))
+	// Files copied into the drive. The app puts what Stop leaves behind in the Trash.
+	for path, do := range map[string]func(*Uploads, string){"stop": (*Uploads).Stop, "retry": (*Uploads).Retry,
+		"pause": (*Uploads).Pause, "resume": (*Uploads).Resume} {
+		mux.HandleFunc("/uploads/"+path, local(true, up(func(d *running, w http.ResponseWriter, r *http.Request) {
+			do(d.up, r.URL.Query().Get("id"))
+			w.Write([]byte("ok\n"))
+		})))
+	}
+	// Keep on this Mac.
+	mux.HandleFunc("/keeps/add", local(true, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if err := c.keeps.Add(r.Context(), q.Get("account"), q.Get("id")); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Write([]byte("ok\n"))
+	}))
+	for path, do := range map[string]func(string){"pause": c.keeps.Pause, "resume": c.keeps.Resume,
+		"remove": func(id string) { c.keeps.Remove(id) }} {
+		mux.HandleFunc("/keeps/"+path, local(true, func(w http.ResponseWriter, r *http.Request) {
+			do(r.URL.Query().Get("id"))
+			w.Write([]byte("ok\n"))
+		}))
+	}
+	// The speed limit, and permission for what the app itself is about to send.
+	mux.HandleFunc("/limit", local(true, func(w http.ResponseWriter, r *http.Request) {
+		mb, err := strconv.ParseInt(r.URL.Query().Get("mb"), 10, 32)
+		if err != nil || mb < 0 {
+			http.Error(w, "mb must be a number", http.StatusBadRequest)
+			return
+		}
+		c.setLimit(mb)
+		w.Write([]byte("ok\n"))
+	}))
+	mux.HandleFunc("/limit/take", local(true, func(w http.ResponseWriter, r *http.Request) {
+		n, _ := strconv.ParseInt(r.URL.Query().Get("bytes"), 10, 64)
+		if c.up.Wait(r.Context(), max(0, n)) == nil {
+			w.Write([]byte("ok\n"))
+		}
+	}))
 	return mux
 }

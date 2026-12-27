@@ -33,6 +33,10 @@ import (
 //   * Read-ahead blocks are fetched by a pool of parallel workers, each on its
 //     own HTTP/1.1 connection, nearest blocks first. On a slow line fewer run
 //     at once, so the nearest block isn't starved by the others.
+//   * Google takes about 0.3 s to answer a request, longer than a block takes to
+//     arrive. In a long steady read (a file being copied) one request therefore
+//     fetches a run of blocks. A block of the run that a reader needs long
+//     before its turn goes back to the queue, as urgent.
 //   * A download that is much slower than recent ones carries on from where it
 //     is on a new connection (Google sometimes hands out a slow front-end). When
 //     a reader is waiting, a second connection races the first instead.
@@ -46,7 +50,9 @@ const (
 	blockSize      = 4 << 20
 	flushSize      = 256 << 10 // downloaded bytes are handed to readers in steps of this
 	prefetchBase   = int64(1_000_000)
-	minStreamBytes = 1 << 20 // sequential bytes before any read-ahead
+	minStreamBytes = 1 << 20   // sequential bytes before any read-ahead
+	steadyBytes    = 128 << 20 // sequential bytes that look like a copy: long requests, more connections
+	maxRun         = 16        // blocks one request may fetch
 	streamIdle     = 8 * time.Second
 	streamQuiet    = time.Second // a stream unread for this long gives way to one that's being read
 	maxStreams     = 8
@@ -63,6 +69,7 @@ type Engine struct {
 	cacheDir string
 	maxAhead int64
 	cacheMax int64
+	workers  int64
 	sched    *scheduler
 	ctx      context.Context // ends when the engine closes
 	stop     context.CancelFunc
@@ -80,6 +87,7 @@ type Engine struct {
 	limit       atomic.Int64  // what the cache may hold right now
 	rate        atomic.Uint64 // float64 bits: typical bytes/s of one connection once data flows
 	firstByte   atomic.Uint64 // float64 bits: typical seconds until data flows
+	steady      atomic.Int64  // when a long steady read last asked for more (Unix nanoseconds)
 	slowRetries atomic.Int64
 	raced       atomic.Int64
 	wakes       atomic.Int64 // times the Mac woke up: older connections are dead
@@ -151,6 +159,27 @@ type job struct {
 	seq     uint64
 	index   int // position in heap; -1 when not queued
 	counted bool
+	run     *run // set while it waits its turn in a run
+}
+
+// run is a row of neighbouring blocks that one worker fetches with one request.
+type run struct {
+	jobs []*job // still to do; guarded by scheduler.mu
+	end  int64  // where the last block ends in the file
+
+	// The answer to the request, while there is more in it. Only the worker's
+	// own download uses these.
+	body   io.ReadCloser
+	at     int64 // the next byte's place in the file
+	cancel context.CancelFunc
+}
+
+func (r *run) close() {
+	if r.body != nil {
+		r.cancel()
+		r.body.Close()
+		r.body = nil
+	}
 }
 
 func NewEngine(drives map[string]*Drive, cacheDir string, maxAhead, cacheMax int64, workers int) (*Engine, error) {
@@ -160,12 +189,12 @@ func NewEngine(drives map[string]*Drive, cacheDir string, maxAhead, cacheMax int
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return nil, err
 	}
-	e := &Engine{drives: drives, cacheDir: cacheDir, maxAhead: maxAhead, cacheMax: cacheMax,
+	e := &Engine{drives: drives, cacheDir: cacheDir, maxAhead: maxAhead, cacheMax: cacheMax, workers: int64(workers),
 		files: map[string]*File{}, started: time.Now(), freeDisk: diskFree}
 	e.ctx, e.stop = context.WithCancel(context.Background())
 	e.limit.Store(cacheMax)
 	e.sched = newScheduler(func() int { return e.parallel(workers) })
-	for i := 0; i < workers; i++ {
+	for i := 0; i < 2*workers; i++ { // parallel says how many of them have something to do
 		go e.worker(false)
 	}
 	for i := 0; i < urgentWorkers; i++ {
@@ -483,9 +512,14 @@ func (f *File) noteRead(off, end int64) {
 	f.schedule(s)
 }
 
+// window is how far ahead of a stream to download. Called with File.mu held.
+func (e *Engine) window(s *stream) int64 {
+	return min(s.seq*4, e.maxAhead, max(e.limit.Load()/4, 64<<20))
+}
+
 // schedule queues read-ahead for a stream. Called with f.mu held.
 func (f *File) schedule(s *stream) {
-	window := min(s.seq*4, f.e.maxAhead, max(f.e.limit.Load()/4, 64<<20))
+	window := f.e.window(s)
 	from := s.next / blockSize
 	to := min((s.next+window-1)/blockSize, f.nblk-1)
 	for b := from; b <= to; b++ {
@@ -533,6 +567,9 @@ func (e *Engine) parallel(workers int) int {
 	if r == 0 {
 		return workers
 	}
+	if r > 8<<20 && time.Now().UnixNano()-e.steady.Load() < int64(2*time.Second) {
+		return 2 * workers // the line has room, and there is no picture to keep waiting
+	}
 	return max(2, min(workers, int(math.Ceil(r/(2<<20)*float64(workers)))))
 }
 
@@ -542,9 +579,45 @@ func (e *Engine) worker(urgentOnly bool) {
 		if j == nil {
 			return
 		}
-		err := e.download(j)
-		e.sched.done(j)
-		j.f.finish(j, err)
+		r := &run{end: j.blk*blockSize + j.size}
+		if !urgentOnly {
+			e.extend(r, j)
+		}
+		for j != nil {
+			err := e.download(j, r)
+			next := e.sched.next(r, err == nil)
+			if next == nil {
+				e.sched.done(j)
+			}
+			j.f.finish(j, err)
+			j = next
+		}
+		r.close()
+	}
+}
+
+// extend adds the blocks after j to its run: about two seconds' worth, and few
+// enough that every worker finds work in the stream's window.
+func (e *Engine) extend(r *run, j *job) {
+	f := j.f
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if j.stream == nil || j.waiting > 0 || j.stream.seq < steadyBytes {
+		return
+	}
+	e.steady.Store(time.Now().UnixNano())
+	n := min(maxRun, int64(load(&e.rate)*2/blockSize), e.window(j.stream)/blockSize/(2*e.workers))
+	var more []*job
+	for b := j.blk + 1; b < j.blk+n; b++ {
+		q := f.inflight[b]
+		if q == nil || q.stream != j.stream {
+			break
+		}
+		more = append(more, q)
+	}
+	if n := e.sched.reserve(r, j, more); n > 0 {
+		last := more[n-1]
+		r.end = last.blk*blockSize + last.size
 	}
 }
 
@@ -578,7 +651,7 @@ func (f *File) finish(j *job, err error) {
 
 // download fetches a job's block. It watches the connection: one that crawls is
 // replaced, and when a reader is waiting a second one races it.
-func (e *Engine) download(j *job) error {
+func (e *Engine) download(j *job, r *run) error {
 	ctx, cancel := context.WithCancel(e.ctx)
 	defer cancel()
 	f := j.f
@@ -599,8 +672,8 @@ func (e *Engine) download(j *job) error {
 
 	ended := make(chan error, 2)
 	meters := []*meter{{}}
-	run := func(m *meter) { ended <- e.fetch(ctx, j, m) }
-	go run(meters[0])
+	fetch := func(m *meter, r *run) { ended <- e.fetch(ctx, j, m, r) }
+	go fetch(meters[0], r)
 	running := 1
 	wakes := e.wakes.Load()
 	t := time.NewTicker(100 * time.Millisecond)
@@ -637,7 +710,7 @@ func (e *Engine) download(j *job) error {
 				meters = append(meters, m)
 				running++
 				e.raced.Add(1)
-				go run(m)
+				go fetch(m, nil)
 			}
 		}
 	}
@@ -653,13 +726,14 @@ var errSlow = errors.New("connection too slow")
 
 // fetch downloads the rest of a job's block, trying again until it is there.
 // Every attempt carries on where the block's downloads have got to.
-func (e *Engine) fetch(ctx context.Context, j *job, m *meter) error {
+// Only the block's first connection fetches the rest of its run (r) as well.
+func (e *Engine) fetch(ctx context.Context, j *job, m *meter, r *run) error {
 	const patience = 5 // times a slow connection is replaced before we live with it
 	buf := make([]byte, flushSize)
 	failures, slow := 0, 0
 	for {
 		before := j.progress()
-		err := e.fetchOnce(ctx, j, m, buf, slow < patience)
+		err := e.fetchOnce(ctx, j, m, r, buf, slow < patience)
 		switch {
 		case err == nil:
 			return nil
@@ -689,32 +763,53 @@ func (j *job) progress() int64 {
 	return j.got
 }
 
-// fetchOnce is one request, on one connection.
-func (e *Engine) fetchOnce(ctx context.Context, j *job, m *meter, buf []byte, picky bool) error {
+// fetchOnce is one request, on one connection, or the next part of a run's.
+func (e *Engine) fetchOnce(ctx context.Context, j *job, m *meter, r *run, buf []byte, picky bool) (err error) {
 	f := j.f
 	at, base := j.progress(), j.blk*blockSize
 	if at >= j.size {
 		return nil // the other connection got there first
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	m.begin(cancel, picky)
-	defer e.learn(m)
-	resp, err := f.drv.Range(ctx, f.id, base+at, j.size-at)
-	if err != nil {
-		if m.slow() {
-			return errSlow
-		}
-		return err
+	if r == nil {
+		r = &run{end: base + j.size}
 	}
-	defer resp.Body.Close()
-	if total := contentTotal(resp); total >= 0 && total != f.size {
-		return errChanged
+	if r.body != nil && r.at != base+at {
+		r.close()
+	}
+	goingOn := r.body != nil
+	own := ctx
+	if !goingOn {
+		own, r.cancel = context.WithCancel(e.ctx) // the answer may outlive this block
+	}
+	// The block's own context still ends the request while the block is under way.
+	stop := context.AfterFunc(ctx, r.cancel)
+	defer func() {
+		if !stop() || err != nil || r.at >= r.end {
+			r.cancel()
+			r.close()
+		}
+	}()
+	m.begin(r.cancel, picky, goingOn)
+	defer e.learn(m)
+	if !goingOn {
+		resp, err := f.drv.Range(own, f.id, base+at, r.end-base-at)
+		if err != nil {
+			if m.slow() {
+				return errSlow
+			}
+			return err
+		}
+		if total := contentTotal(resp); total >= 0 && total != f.size {
+			resp.Body.Close()
+			return errChanged
+		}
+		r.body, r.at = resp.Body, base+at
 	}
 	pending := 0
 	for at < j.size {
-		n, rerr := resp.Body.Read(buf[pending:min(int64(len(buf)), j.size-at)])
+		n, rerr := r.body.Read(buf[pending:min(int64(len(buf)), j.size-at)])
 		pending += n
+		r.at += int64(n)
 		m.add(n)
 		if pending == len(buf) || at+int64(pending) == j.size || (rerr != nil && pending > 0) {
 			if err := f.store(j, buf[:pending], at); err != nil {
@@ -725,8 +820,10 @@ func (e *Engine) fetchOnce(ctx context.Context, j *job, m *meter, buf []byte, pi
 			pending = 0
 		}
 		if at >= j.size {
-			// Take the end of the body too, so the connection can be used again.
-			resp.Body.Read(buf[:1])
+			if r.at >= r.end {
+				// Take the end of the body too, so the connection can be used again.
+				r.body.Read(buf[:1])
+			}
 			return nil
 		}
 		if rerr != nil {
@@ -781,14 +878,15 @@ type meter struct {
 	picky  bool
 	cancel context.CancelFunc
 	gaveUp bool
+	warm   bool // more of an answer that was already coming in
 }
 
-func (m *meter) begin(cancel context.CancelFunc, picky bool) {
+func (m *meter) begin(cancel context.CancelFunc, picky, warm bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := time.Now()
 	m.start, m.first, m.last, m.bytes, m.past = now, time.Time{}, now, 0, m.past[:0]
-	m.cancel, m.picky, m.gaveUp = cancel, picky, false
+	m.cancel, m.picky, m.gaveUp, m.warm = cancel, picky, false, warm
 }
 
 func (m *meter) add(n int) {
@@ -881,7 +979,9 @@ func (e *Engine) learn(m *meter) {
 	if m.first.IsZero() {
 		return
 	}
-	average(&e.firstByte, m.first.Sub(m.start).Seconds())
+	if !m.warm {
+		average(&e.firstByte, m.first.Sub(m.start).Seconds())
+	}
 	if el := now.Sub(m.first).Seconds(); el > 0.02 && (m.bytes >= 1<<20 || el > 1) {
 		average(&e.rate, float64(m.bytes)/el)
 	}
@@ -1117,8 +1217,27 @@ type status struct {
 	OpenFiles     []fileStatus  `json:"open_files"`
 	Accounts      []acctStatus  `json:"accounts"`
 	Listings      int64         `json:"folder_listings"`
+	Uploads       uploadStatus  `json:"uploads"`
 	Problem       *problem      `json:"problem,omitempty"` // the last failed read
 	Items         []itemProblem `json:"unavailable_items,omitempty"`
+	Keeps         []keepNote    `json:"keeps"`
+	LimitMB       int64         `json:"limit_mb"`
+}
+
+// Reading says whether a player (or Finder) is reading from the drive right now.
+func (e *Engine) Reading() bool {
+	for _, f := range e.allFiles() {
+		f.mu.Lock()
+		on := f.opens > 0 && time.Since(f.lastUse) < 10*time.Second
+		for _, s := range f.streams {
+			on = on || (f.opens > 0 && time.Since(s.last) < 10*time.Second)
+		}
+		f.mu.Unlock()
+		if on {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) Status() status {
@@ -1182,6 +1301,9 @@ func (s *scheduler) bump(j *job, prio int64) {
 	if j.index >= 0 && prio < j.prio {
 		j.prio = prio
 		heap.Fix(&s.h, j.index)
+	} else if r := j.run; r != nil && r.jobs[0] != j { // too long until its turn in the run
+		j.run, j.prio = nil, prio
+		heap.Push(&s.h, j)
 	}
 	s.mu.Unlock()
 	s.cond.Broadcast()
@@ -1190,6 +1312,10 @@ func (s *scheduler) bump(j *job, prio int64) {
 func (s *scheduler) remove(j *job) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if j.run != nil {
+		j.run = nil
+		return true
+	}
 	if j.index < 0 {
 		return false
 	}
@@ -1218,6 +1344,50 @@ func (s *scheduler) pop(urgentOnly bool) *job {
 		}
 		s.cond.Wait()
 	}
+}
+
+// reserve takes the queued jobs that follow j into its run, up to the first that
+// isn't in the queue any more, and returns how many.
+func (s *scheduler) reserve(r *run, j *job, more []*job) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !j.counted {
+		return 0 // urgent
+	}
+	for i, q := range more {
+		if q.index < 0 || q.prio < prefetchBase {
+			return i
+		}
+		heap.Remove(&s.h, q.index)
+		q.run = r
+		r.jobs = append(r.jobs, q)
+	}
+	return len(more)
+}
+
+// next returns the run's next job, or nil when the run ends here: it is done, it
+// went wrong, or the job was needed elsewhere. What is left goes back to the queue.
+func (s *scheduler) next(r *run, ok bool) *job {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	jobs := r.jobs
+	r.jobs = nil
+	if len(jobs) == 0 {
+		return nil
+	}
+	if q := jobs[0]; ok && !s.closed && q.run == r {
+		q.run, q.counted = nil, true // takes over the place of the one before it
+		r.jobs = jobs[1:]
+		return q
+	}
+	for _, q := range jobs {
+		if q.run == r {
+			q.run = nil
+			heap.Push(&s.h, q)
+		}
+	}
+	s.cond.Broadcast()
+	return nil
 }
 
 func (s *scheduler) done(j *job) {

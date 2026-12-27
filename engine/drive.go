@@ -35,6 +35,8 @@ type Node struct {
 	MD5      string // of the content; empty for folders
 	Acct     string // account the node belongs to (key into the Tree's backends)
 	Shortcut bool   // a shortcut to a folder: ID is the target, so it can't be renamed or moved
+
+	local *Upload // set while the file is only on this Mac, on its way to Drive
 }
 
 // version changes when a file's content is replaced, but not when it is renamed or moved.
@@ -176,6 +178,8 @@ func newTransport() *http.Transport {
 		MaxIdleConns:          64,
 		MaxIdleConnsPerHost:   32,
 		IdleConnTimeout:       90 * time.Second,
+		ReadBufferSize:        64 << 10,
+		WriteBufferSize:       64 << 10,
 		ForceAttemptHTTP2:     false,
 		TLSNextProto:          map[string]func(string, *tls.Conn) http.RoundTripper{},
 	}
@@ -638,6 +642,25 @@ func (d *Drive) Move(ctx context.Context, id, oldParent, newParent, name string)
 	n := toNode(f)
 	if n == nil {
 		return nil, fmt.Errorf("drive: unexpected reply moving %q", name)
+	}
+	return n, nil
+}
+
+// Copy has Google copy a file into a folder; nothing goes over the line.
+func (d *Drive) Copy(ctx context.Context, id, parentID, name string) (*Node, error) {
+	parentID, err := d.realID(ctx, parentID)
+	if err != nil {
+		return nil, err
+	}
+	var f apiFile
+	u := d.apiBase + "/drive/v3/files/" + url.PathEscape(id) + "/copy?supportsAllDrives=true&fields=" + nodeFields
+	in := map[string]any{"name": driveName(name), "parents": []string{parentID}}
+	if err := d.send(ctx, "POST", u, in, &f, false); err != nil {
+		return nil, err
+	}
+	n := toNode(f)
+	if n == nil {
+		return nil, fmt.Errorf("drive: unexpected reply copying %q", name)
 	}
 	return n, nil
 }

@@ -4,28 +4,32 @@ package main
 
 import (
 	"errors"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/winfsp/cgofuse/fuse"
 )
 
-// gfs exposes the Drive tree as a filesystem. File contents are read-only;
-// in accounts with full access, folders can be created and files and folders
-// renamed, moved and trashed.
+// gfs exposes the Drive tree as a filesystem. The contents of files on Drive are
+// read-only; in accounts with full access, new files can be copied in, folders
+// created, and files and folders renamed, moved and trashed.
 type gfs struct {
 	fuse.FileSystemBase
 	e        *Engine
 	tree     *Tree
+	up       *Uploads
 	writable bool // at least one account may change files
 
 	mu      sync.Mutex
 	handles map[uint64]*File
+	local   map[uint64]*localHandle // files on their way to Drive
 	nextFh  uint64
 	uid     uint32
 	gid     uint32
@@ -42,10 +46,15 @@ type junkFile struct {
 	mtime time.Time
 }
 
+type localHandle struct {
+	u     *Upload
+	write bool
+}
+
 const maxJunkBytes = 32 << 20
 
-func newGFS(e *Engine, t *Tree, writable bool) *gfs {
-	return &gfs{e: e, tree: t, writable: writable, handles: map[uint64]*File{},
+func newGFS(e *Engine, t *Tree, up *Uploads, writable bool) *gfs {
+	return &gfs{e: e, tree: t, up: up, writable: writable, handles: map[uint64]*File{}, local: map[uint64]*localHandle{},
 		uid: uint32(os.Getuid()), gid: uint32(os.Getgid()),
 		junkFiles: map[string]*junkFile{}, junkFh: map[uint64]string{}}
 }
@@ -65,6 +74,8 @@ func errno(err error) int {
 		return -fuse.EISDIR
 	case errors.Is(err, errCrossAcct):
 		return -fuse.EXDEV
+	case errors.Is(err, errNoRoom), errors.Is(err, syscall.ENOSPC):
+		return -fuse.ENOSPC
 	case errors.Is(err, errReadOnly), errors.Is(err, errPerm):
 		return -fuse.EACCES
 	case errors.As(err, &he) && (he.code == 403 || he.code == 401):
@@ -96,11 +107,16 @@ func (g *gfs) fill(n *Node, st *fuse.Stat_t) {
 		st.Mode = fuse.S_IFREG | 0o444
 		st.Nlink = 1
 		st.Size = n.Size
-		st.Blocks = (n.Size + 511) / 512
 	}
-	t := fuse.NewTimespec(n.MTime)
+	mtime := n.MTime
+	if n.local != nil {
+		st.Mode = fuse.S_IFREG | 0o644
+		st.Size, mtime = n.local.Stat()
+	}
+	st.Blocks = (st.Size + 511) / 512
+	t := fuse.NewTimespec(mtime)
 	st.Mtim, st.Ctim, st.Atim, st.Birthtim = t, t, t, t
-	if !n.Created.IsZero() && n.Created.Before(n.MTime) {
+	if !n.Created.IsZero() && n.Created.Before(mtime) {
 		st.Birthtim = fuse.NewTimespec(n.Created)
 	}
 	if n.IsDir {
@@ -177,12 +193,21 @@ func (g *gfs) Open(path string, flags int) (int, uint64) {
 		}
 		return 0, g.junkHandle(path)
 	}
-	if flags&fuse.O_ACCMODE != fuse.O_RDONLY {
-		return -fuse.EACCES, ^uint64(0) // file contents can't be changed
-	}
+	write := flags&fuse.O_ACCMODE != fuse.O_RDONLY
 	n, err := g.tree.Lookup(path)
 	if err != nil {
 		return errno(err), ^uint64(0)
+	}
+	if n.local != nil {
+		if write {
+			if err := n.local.Open(flags&fuse.O_TRUNC != 0); err != nil {
+				return errno(err), ^uint64(0)
+			}
+		}
+		return 0, g.localHandle(n.local, write)
+	}
+	if write {
+		return -fuse.EACCES, ^uint64(0) // what is on Drive can't be changed
 	}
 	if n.IsDir {
 		return -fuse.EISDIR, ^uint64(0)
@@ -209,8 +234,15 @@ func (g *gfs) Read(path string, buff []byte, ofst int64, fh uint64) int {
 		}
 		return copy(buff, j.data[ofst:])
 	}
-	f := g.handles[fh]
+	f, l := g.handles[fh], g.local[fh]
 	g.mu.Unlock()
+	if l != nil {
+		n, err := l.u.fd.ReadAt(buff, ofst)
+		if n == 0 && err != io.EOF {
+			return errno(err)
+		}
+		return n
+	}
 	if f == nil {
 		// Some FUSE layers read without a handle; open on demand.
 		rc, nfh := g.Open(path, fuse.O_RDONLY)
@@ -218,9 +250,7 @@ func (g *gfs) Read(path string, buff []byte, ofst int64, fh uint64) int {
 			return rc
 		}
 		defer g.Release(path, nfh)
-		g.mu.Lock()
-		f = g.handles[nfh]
-		g.mu.Unlock()
+		return g.Read(path, buff, ofst, nfh)
 	}
 	n, err := f.ReadAt(buff, ofst)
 	if err != nil && n == 0 {
@@ -232,9 +262,13 @@ func (g *gfs) Read(path string, buff []byte, ofst int64, fh uint64) int {
 func (g *gfs) Release(path string, fh uint64) int {
 	g.mu.Lock()
 	delete(g.junkFh, fh)
-	f := g.handles[fh]
+	f, l := g.handles[fh], g.local[fh]
 	delete(g.handles, fh)
+	delete(g.local, fh)
 	g.mu.Unlock()
+	if l != nil && l.write {
+		l.u.Done()
+	}
 	if f != nil {
 		f.Close()
 	}
@@ -249,7 +283,7 @@ func (g *gfs) Access(path string, mask uint32) int {
 	if err != nil {
 		return errno(err)
 	}
-	if n.IsDir && g.tree.Writable(n) {
+	if (n.IsDir || n.local != nil) && g.tree.Writable(n) {
 		return 0
 	}
 	return -fuse.EACCES
@@ -259,8 +293,10 @@ func (g *gfs) Statfs(path string, st *fuse.Statfs_t) int {
 	st.Bsize, st.Frsize = 1<<20, 1<<20
 	st.Blocks, st.Bfree, st.Bavail = 1<<24, 0, 0
 	if g.writable {
-		// Free space must not read as zero, or Finder refuses to make folders.
-		st.Bfree, st.Bavail = 1<<23, 1<<23
+		// What is copied in has to fit on this Mac first; Finder looks here before it
+		// starts. It must not read as zero, or Finder refuses to make folders.
+		free := uint64(min(1<<23, max(1, g.up.Free()>>20)))
+		st.Bfree, st.Bavail = free, free
 	}
 	st.Files, st.Ffree, st.Favail = 1<<20, 0, 0
 	st.Namemax = 255
@@ -335,10 +371,18 @@ func (g *gfs) Rmdir(path string) int {
 	return 0
 }
 
-// Create: only Finder's metadata files. Copying files in (uploads) isn't supported.
+// Create makes a file that goes up to Drive once it is closed, or one of Finder's
+// metadata files, which stays here.
 func (g *gfs) Create(path string, flags int, mode uint32) (int, uint64) {
-	if !junk(path) || !g.writable {
+	if !g.writable {
 		return -fuse.EACCES, ^uint64(0)
+	}
+	if !junk(path) {
+		u, err := g.up.Create(path)
+		if err != nil {
+			return errno(err), ^uint64(0)
+		}
+		return 0, g.localHandle(u, true)
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -349,6 +393,62 @@ func (g *gfs) Create(path string, flags int, mode uint32) (int, uint64) {
 	return 0, g.junkHandle(path)
 }
 
+func (g *gfs) localHandle(u *Upload, write bool) uint64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.nextFh++
+	g.local[g.nextFh] = &localHandle{u, write}
+	return g.nextFh
+}
+
+// localWrite writes to a file on its way to Drive.
+func (g *gfs) localWrite(path string, buff []byte, ofst int64, l *localHandle) int {
+	if l == nil || !l.write {
+		// Some FUSE layers write without a handle; open on demand.
+		n, err := g.tree.Lookup(path)
+		if err != nil {
+			return errno(err)
+		}
+		if n.local == nil {
+			return -fuse.EACCES
+		}
+		if err := n.local.Open(false); err != nil {
+			return errno(err)
+		}
+		defer n.local.Done()
+		l = &localHandle{u: n.local}
+	}
+	n, err := l.u.WriteAt(buff, ofst)
+	if err != nil {
+		return errno(err)
+	}
+	return n
+}
+
+// Fsync and Flush have nothing to do: a file on its way to Drive is written to the
+// disk before it goes up.
+func (g *gfs) Fsync(path string, datasync bool, fh uint64) int { return 0 }
+func (g *gfs) Flush(path string, fh uint64) int                { return 0 }
+
+// makeRoom forgets the oldest metadata files when there are too many. It returns
+// false when need bytes for the file at keep can't be found. g.mu held.
+func (g *gfs) makeRoom(need int, keep string) bool {
+	for g.junkBytes+need > maxJunkBytes {
+		oldest := ""
+		for p, j := range g.junkFiles {
+			if p != keep && len(j.data) > 0 && (oldest == "" || j.mtime.Before(g.junkFiles[oldest].mtime)) {
+				oldest = p
+			}
+		}
+		if oldest == "" {
+			return false
+		}
+		g.junkBytes -= len(g.junkFiles[oldest].data)
+		delete(g.junkFiles, oldest)
+	}
+	return true
+}
+
 func (g *gfs) junkHandle(path string) uint64 { // g.mu held
 	g.nextFh++
 	g.junkFh[g.nextFh] = path
@@ -357,12 +457,14 @@ func (g *gfs) junkHandle(path string) uint64 { // g.mu held
 
 func (g *gfs) Write(path string, buff []byte, ofst int64, fh uint64) int {
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	jp, ok := g.junkFh[fh]
+	if !ok && !junk(path) {
+		l := g.local[fh]
+		g.mu.Unlock()
+		return g.localWrite(path, buff, ofst, l)
+	}
+	defer g.mu.Unlock()
 	if !ok {
-		if !junk(path) {
-			return -fuse.EACCES
-		}
 		jp = path
 	}
 	j := g.junkFiles[jp]
@@ -371,7 +473,7 @@ func (g *gfs) Write(path string, buff []byte, ofst int64, fh uint64) int {
 	}
 	end := int(ofst) + len(buff)
 	if end > len(j.data) {
-		if g.junkBytes+end-len(j.data) > maxJunkBytes {
+		if !g.makeRoom(end-len(j.data), jp) {
 			return -fuse.ENOSPC
 		}
 		g.junkBytes += end - len(j.data)
@@ -384,7 +486,17 @@ func (g *gfs) Write(path string, buff []byte, ofst int64, fh uint64) int {
 
 func (g *gfs) Truncate(path string, size int64, fh uint64) int {
 	if !junk(path) {
-		return -fuse.EACCES
+		n, err := g.tree.Lookup(path)
+		if err != nil {
+			return errno(err)
+		}
+		if n.local == nil {
+			return -fuse.EACCES
+		}
+		if err := n.local.Truncate(size); err != nil {
+			return errno(err)
+		}
+		return 0
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -396,7 +508,7 @@ func (g *gfs) Truncate(path string, size int64, fh uint64) int {
 		g.junkBytes -= len(j.data) - int(size)
 		j.data = j.data[:size]
 	} else if int(size) > len(j.data) {
-		if g.junkBytes+int(size)-len(j.data) > maxJunkBytes {
+		if !g.makeRoom(int(size)-len(j.data), path) {
 			return -fuse.ENOSPC
 		}
 		g.junkBytes += int(size) - len(j.data)
@@ -424,14 +536,22 @@ func (g *gfs) okIfWritable(path string) int {
 func (g *gfs) Setxattr(path string, name string, value []byte, flags int) int {
 	return g.okIfWritable(path)
 }
-func (g *gfs) Removexattr(path string, name string) int   { return g.okIfWritable(path) }
-func (g *gfs) Chmod(path string, mode uint32) int         { return g.okIfWritable(path) }
-func (g *gfs) Chown(path string, uid, gid uint32) int     { return g.okIfWritable(path) }
-func (g *gfs) Utimens(path string, t []fuse.Timespec) int { return g.okIfWritable(path) }
+func (g *gfs) Removexattr(path string, name string) int { return g.okIfWritable(path) }
+func (g *gfs) Chmod(path string, mode uint32) int       { return g.okIfWritable(path) }
+func (g *gfs) Chown(path string, uid, gid uint32) int   { return g.okIfWritable(path) }
+func (g *gfs) Utimens(path string, t []fuse.Timespec) int {
+	if !junk(path) && len(t) == 2 && t[1].Sec > 0 && t[1].Nsec >= 0 && t[1].Nsec < 1e9 {
+		if n, err := g.tree.Lookup(path); err == nil && n.local != nil {
+			n.local.SetTime(t[1].Time())
+			return 0
+		}
+	}
+	return g.okIfWritable(path)
+}
 
-func mount(e *Engine, t *Tree, writable bool, mountpoint string, opts []string) bool {
+func mount(e *Engine, t *Tree, up *Uploads, writable bool, mountpoint string, opts []string) bool {
 	label := t.Label()
-	host := fuse.NewFileSystemHost(newGFS(e, t, writable))
+	host := fuse.NewFileSystemHost(newGFS(e, t, up, writable))
 	host.SetCapReaddirPlus(true)
 	onSignal(func() {
 		// Asked to stop while the mount is still being made, FUSE-T never comes back.

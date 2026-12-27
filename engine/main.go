@@ -34,6 +34,8 @@ func main() {
 	confPath := flag.String("config", app+"/config.json", "config written by the ISA Mount app")
 	mnt := flag.String("mount", home+"/ISA Mount", "mount point")
 	cacheDir := flag.String("cache", home+"/Library/Caches/ISA Mount/blocks", "cache directory (wiped on start)")
+	upDir := flag.String("uploads", app+"/Uploads", "where files copied into the drive wait to go up")
+	keepDir := flag.String("keep", app+"/On This Mac", "where files kept on this Mac are")
 	statusAddr := flag.String("status", "127.0.0.1:5574", "status HTTP address (empty to disable)")
 	fuseOpts := flag.String("o", "", "extra comma-separated FUSE options")
 	ttl := flag.Duration("dir-ttl", 60*time.Second, "how long folder listings are trusted")
@@ -54,6 +56,23 @@ func main() {
 	}
 	health := newAccountHealth(cfg.Accounts)
 	ctl := newControl(health)
+	ctl.setLimit(cfg.LimitMB)
+	drives := map[string]*Drive{}
+	backends := map[string]*Backend{}
+	writable := false
+	for _, a := range cfg.Accounts {
+		d := NewDrive(cfg.ClientID, cfg.ClientSecret, a.refresh, func(err error) { health.signIn(a.ID, err) })
+		drives[a.ID] = d
+		backends[a.ID] = &Backend{Lister: d, W: d, CanWrite: a.CanWrite}
+		writable = writable || a.CanWrite
+	}
+	ctl.keeps = NewKeeps(*keepDir, func(acct string) keepDrive {
+		if d := drives[acct]; d != nil {
+			return d
+		}
+		return nil
+	}, ctl.down)
+	ctl.keeps.busy = func() bool { d := ctl.drive.Load(); return d != nil && d.e.Reading() }
 	if *statusAddr != "" {
 		// Also what keeps two engines from sharing (and wiping) one cache and mount.
 		l, err := listen(*statusAddr)
@@ -64,15 +83,7 @@ func main() {
 		go func() { log.Printf("status: %v", srv.Serve(l)) }()
 	}
 
-	drives := map[string]*Drive{}
-	backends := map[string]*Backend{}
-	writable := false
-	for _, a := range cfg.Accounts {
-		d := NewDrive(cfg.ClientID, cfg.ClientSecret, a.refresh, func(err error) { health.signIn(a.ID, err) })
-		drives[a.ID] = d
-		backends[a.ID] = &Backend{Lister: d, W: d, CanWrite: a.CanWrite}
-		writable = writable || a.CanWrite
-	}
+	ctl.keeps.Load() // not before the address is ours: another engine may be at them
 	if !connect(cfg, drives, health, ctl) {
 		// Every sign-in is over. Exiting would only make launchd start us again and
 		// again; the app shows "sign in again", and restarts us once that's done.
@@ -106,7 +117,15 @@ func main() {
 		}
 		return nil
 	}, t.Refresh)
-	ctl.drive.Store(&running{e: e, t: t, u: u})
+	up := NewUploads(*upDir, func(acct string) uploadDrive {
+		if d := drives[acct]; d != nil {
+			return d
+		}
+		return nil
+	}, t)
+	up.limit = ctl.up
+	up.Load()
+	ctl.drive.Store(&running{e: e, t: t, u: u, up: up})
 
 	var opts []string
 	if *fuseOpts != "" {
@@ -131,9 +150,11 @@ func main() {
 		awaitMount(*mnt)
 		ctl.state.Store("mounted")
 	}()
-	if !mount(e, t, writable, *mnt, opts) {
+	if !mount(e, t, up, writable, *mnt, opts) {
 		log.Fatal("mount failed")
 	}
+	up.Close()
+	ctl.keeps.Close()
 	e.Close()
 	log.Printf("unmounted")
 }

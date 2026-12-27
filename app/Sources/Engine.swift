@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 /// An unzip running (or finished) in the engine.
 struct UnzipJob: Decodable, Identifiable, Equatable {
     let id: String
+    let kind: String? // unzip, zip, copy
     let account: String
     let zip: String
     let folder: String
@@ -21,10 +22,18 @@ struct UnzipJob: Decodable, Identifiable, Equatable {
     let finished: Int64?
 
     enum CodingKeys: String, CodingKey {
-        case id, account, zip, folder, parent, state, error, skipped, files, current, finished
+        case id, kind, account, zip, folder, parent, state, error, skipped, files, current, finished
         case folderID = "folder_id", filesDone = "files_done", total = "total_bytes", done = "done_bytes"
     }
 
+    var title: String {
+        switch kind {
+        case "copy": return zip.isEmpty ? "Copying" : "Copying “\(zip)”"
+        case "zip": return "Making “\(zip)”"
+        default: return "Unzipping “\(zip)”"
+        }
+    }
+    var symbol: String { kind == "copy" ? "doc.on.doc" : "doc.zipper" }
     var running: Bool { state == "reading" || state == "running" }
     var progress: Double { total > 0 ? min(1, Double(done) / Double(total)) : 0 }
 }
@@ -55,6 +64,35 @@ struct EngineStatus: Decodable, Equatable {
         let error: String
     }
 
+    /// Files copied into the drive with Finder, on their way to Google.
+    struct Uploads: Decodable, Equatable {
+        struct Failed: Decodable, Equatable {
+            let name: String
+            let error: String
+        }
+        let files: Int
+        let to_go: Int
+        let total_bytes: Int64
+        let sent_bytes: Int64
+        let current: String?
+        let writing: [String]?
+        let failed: [Failed]?
+        let landed: Int
+        let items: [Item]? // the first 200
+
+        struct Item: Decodable, Equatable {
+            let id: String
+            let name: String
+            let state: String // writing, waiting, sending, paused, failed
+            let error: String?
+            let size: Int64
+            let sent: Int64
+        }
+
+        var progress: Double { total_bytes > 0 ? min(1, Double(sent_bytes) / Double(total_bytes)) : 0 }
+        var title: String { files == 1 ? "Uploading “\(current ?? "")”" : "Uploading \(files) files" }
+    }
+
     let version: String? // nil: an engine from before 2.4
     let state: String? // starting, waiting, mounted, sign_in
     let downloaded_mb: Int
@@ -63,6 +101,8 @@ struct EngineStatus: Decodable, Equatable {
     let accounts: [AccountStatus]?
     let problem: Problem?
     let unavailable_items: [Unavailable]?
+    let uploads: Uploads? // nil: an engine from before 2.5
+    let keeps: [Keep]?
 
     var playing: [String] { (open_files ?? []).filter { $0.opens > 0 }.map(\.name) }
 }
@@ -204,10 +244,22 @@ enum Engine {
         return URL(fileURLWithPath: Paths.mount.path + path)
     }
 
+    /// Where everything in a folder is, by Drive ID.
+    static func locate(in ids: [String], account: String) async -> [String: URL] {
+        let req = request("locate/in", ["account": account, "ids": ids.joined(separator: ",")], timeout: 30)
+        guard let (data, resp) = try? await URLSession.shared.data(for: req), (resp as? HTTPURLResponse)?.statusCode == 200,
+              let paths = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
+        return paths.mapValues { URL(fileURLWithPath: Paths.mount.path + $0) }
+    }
+
     /// Asks the engine to unpack a zip on Drive into a new folder next to it.
     static func unzip(account: String, zip: String, parent: String) async throws {
-        let req = request("unzip", ["account": account, "id": zip, "parent": parent], post: true, timeout: 10)
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        try await ask("unzip", ["account": account, "id": zip, "parent": parent])
+    }
+
+    /// Asks the engine to do something; when it won't, the error says why.
+    static func ask(_ path: String, _ query: [String: String] = [:], timeout: TimeInterval = 10) async throws {
+        let (data, resp) = try await URLSession.shared.data(for: request(path, query, post: true, timeout: timeout))
         guard let http = resp as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard http.statusCode == 200 else {
             let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -223,6 +275,21 @@ enum Engine {
 
     static func cancelJob(_ id: String) async {
         _ = try? await URLSession.shared.data(for: request("jobs/cancel", ["id": id], post: true, timeout: 5))
+    }
+
+    /// Stops the uploads of files copied in with Finder. After a move they are the
+    /// only copy, so they go to the Mac's Trash. Returns how many.
+    static func stopUploads(_ id: String = "") async -> Int {
+        _ = try? await URLSession.shared.data(for: request("uploads/stop", ["id": id], post: true, timeout: 30))
+        let fm = FileManager.default
+        var n = 0
+        for dir in (try? fm.contentsOfDirectory(at: Paths.stoppedUploads, includingPropertiesForKeys: nil)) ?? [] {
+            for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] {
+                if (try? fm.trashItem(at: f, resultingItemURL: nil)) != nil { n += 1 }
+            }
+            rmdir(dir.path) // only when it's empty
+        }
+        return n
     }
 
     /// Makes the mounted drive forget its cached folder listings, so Finder and

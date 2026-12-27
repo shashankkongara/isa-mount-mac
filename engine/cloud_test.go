@@ -1,10 +1,13 @@
 package main
 
 import (
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strconv"
 	"strings"
@@ -204,13 +207,15 @@ func (c *cloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Name             *string
 		Trashed, Starred *bool
+		Parents          []string
 	}
 	if r.Method != "GET" {
 		json.NewDecoder(r.Body).Decode(&in)
 	}
 	switch {
 	case copying:
-		n := c.make(acct, *in.Name, f.Mime, f.Parents[0])
+		in.Parents = append(in.Parents, f.Parents[0])
+		n := c.make(acct, *in.Name, f.Mime, in.Parents[0])
 		n.Size, n.data = f.Size, f.data
 		f = n
 	case r.Method == "PATCH":
@@ -285,7 +290,7 @@ func (c *cloud) receive(w http.ResponseWriter, r *http.Request) {
 		}
 		u.file.data = append(u.file.data, body...)
 		if int64(len(u.file.data)) == u.size { // there from now on, also if nobody hears the answer
-			u.file.Size = u.size
+			u.file.Size, u.file.MD5 = u.size, checksum(u.file.data)
 			c.accounts[u.acct][u.file.ID] = u.file
 		}
 		for i := range c.trouble {
@@ -310,6 +315,11 @@ func (c *cloud) receive(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(u.file)
 }
 
+func checksum(b []byte) string {
+	h := md5.Sum(b)
+	return hex.EncodeToString(h[:])
+}
+
 const video = "video/x-matroska"
 
 // TestStandIn is not a test: with ISAMOUNT_STAND_IN=127.0.0.1:9000 it plays Google
@@ -329,4 +339,17 @@ func TestStandIn(t *testing.T) {
 	}
 	c.add("ben", "clip", "root", "Holiday 2026.mp4", "video/mp4", 30<<20)
 	t.Fatal(http.ListenAndServe(addr, c))
+}
+
+type signedIn string
+
+func (a signedIn) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+string(a))
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// testDrive is a Drive for one of the cloud's accounts.
+func testDrive(srv *httptest.Server, acct string) *Drive {
+	return &Drive{client: &http.Client{Transport: signedIn(acct)}, apiBase: srv.URL}
 }

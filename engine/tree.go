@@ -59,9 +59,10 @@ type Tree struct {
 	mu     sync.Mutex
 	dirs   map[string]*dirEntry // by key(): an ID alone isn't enough, every account has a "root"
 	calls  map[string]*dirCall
-	silly  map[string]*Node // NFS "silly renames" (.nfsXXXX) of trashed open files
-	epoch  time.Time        // last Refresh: folders report at least this modification time
-	recent []change         // our own latest changes, which Drive's listings may not show yet
+	silly  map[string]*Node   // NFS "silly renames" (.nfsXXXX) of trashed open files
+	epoch  time.Time          // last Refresh: folders report at least this modification time
+	recent []change           // our own latest changes, which Drive's listings may not show yet
+	local  map[string][]*Node // by folder key: files on their way to Drive
 
 	background chan struct{} // limits background refreshes
 
@@ -109,6 +110,7 @@ func NewTree(backends map[string]*Backend, mounts []Mount, ttl time.Duration) *T
 		dirs:       map[string]*dirEntry{},
 		calls:      map[string]*dirCall{},
 		silly:      map[string]*Node{},
+		local:      map[string][]*Node{},
 		background: make(chan struct{}, 4),
 	}
 	for i, m := range mounts {
@@ -171,6 +173,10 @@ func (t *Tree) fetch(n *Node) ([]*Node, error) {
 // listing makes a directory entry from what Drive returned. t.mu held.
 func (t *Tree) listing(n *Node, kids []*Node) *dirEntry {
 	kids = t.withOurChanges(key(n), kids)
+	for _, l := range t.local[key(n)] {
+		c := *l // dedupe may rename it
+		kids = append(kids, &c)
+	}
 	dedupe(kids)
 	if key(n) == key(t.root) {
 		kids = append(kids, neverIndex)
@@ -204,6 +210,17 @@ func (t *Tree) note(dir string, n *Node, gone bool) {
 	now := time.Now()
 	t.recent = slices.DeleteFunc(t.recent, func(c change) bool { return now.Sub(c.at) > settle })
 	t.recent = append(t.recent, change{at: now, dir: dir, node: n, gone: gone})
+	t.patch(dir, n, gone)
+}
+
+func (t *Tree) noteGone(dir string, n *Node) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.note(dir, n, true)
+}
+
+// patch puts n into a folder's cached listing, or takes it out. t.mu held.
+func (t *Tree) patch(dir string, n *Node, gone bool) {
 	de := t.dirs[dir]
 	if de == nil {
 		return
@@ -218,7 +235,8 @@ func (t *Tree) note(dir string, n *Node, gone bool) {
 		kids = append(kids, n)
 	}
 	upd := newDirEntry(kids, de.fetched)
-	upd.expired, upd.changed = de.expired, now
+	upd.refreshing = de.refreshing
+	upd.expired, upd.changed = de.expired, time.Now()
 	t.dirs[dir] = upd
 }
 
@@ -435,6 +453,23 @@ func (t *Tree) Locate(acct string, ids []string) (string, error) {
 	return path, nil
 }
 
+// LocateIn is Locate for everything in a folder: paths by Drive ID.
+func (t *Tree) LocateIn(acct string, ids []string) (map[string]string, error) {
+	dir, err := t.Locate(acct, ids)
+	if err != nil {
+		return nil, err
+	}
+	kids, err := t.Children(dir)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(kids))
+	for _, k := range kids {
+		out[k.ID] = strings.TrimSuffix(dir, "/") + "/" + k.Name
+	}
+	return out, nil
+}
+
 // ---- writes -------------------------------------------------------------------
 
 // Writable says whether a node lives in an account that may change files.
@@ -471,20 +506,48 @@ func opCtx() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), 60*time.Second)
 }
 
+// place finds the folder for something new.
+func (t *Tree) place(path string) (*Node, string, error) {
+	p, de, base, err := t.parentOf(path)
+	switch {
+	case err != nil:
+		return nil, "", err
+	case p.ID == rootID:
+		return nil, "", errPerm // the grouped root is made of the items picked in the app
+	case !t.Writable(p):
+		return nil, "", errReadOnly
+	case de.byName[base] != nil:
+		return nil, "", errExists
+	}
+	return p, base, nil
+}
+
+// addLocal shows a file that is on its way to Drive in a folder.
+func (t *Tree) addLocal(dir string, n *Node) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.local[dir] = append(t.local[dir], n)
+	t.patch(dir, n, false)
+}
+
+// dropLocal takes it out again, in exchange for the one on Drive when it has arrived.
+func (t *Tree) dropLocal(dir string, u *Upload, arrived *Node) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.local[dir] = slices.DeleteFunc(t.local[dir], func(n *Node) bool { return n.local == u }); len(t.local[dir]) == 0 {
+		delete(t.local, dir)
+	}
+	t.patch(dir, &Node{ID: "local:" + u.ID}, true)
+	if arrived != nil {
+		t.note(dir, arrived, false)
+	}
+}
+
 // Mkdir creates a folder on Drive.
 func (t *Tree) Mkdir(path string) error {
-	p, de, base, err := t.parentOf(path)
+	p, base, err := t.place(path)
 	if err != nil {
 		return err
-	}
-	if p.ID == rootID {
-		return errPerm // the grouped root is made of the items picked in the app
-	}
-	if !t.Writable(p) {
-		return errReadOnly
-	}
-	if de.byName[base] != nil {
-		return errExists
 	}
 	ctx, cancel := opCtx()
 	defer cancel()
@@ -512,13 +575,21 @@ func (t *Tree) Rename(from, to string) error {
 	if err != nil {
 		return err
 	}
+	_, newBase := splitPath(to)
+	if n.local != nil && strings.HasPrefix(newBase, ".nfs") {
+		// Deleted while something has it open: the one who does still can read it.
+		n.local.Discard()
+		t.mu.Lock()
+		t.silly[clean(to)] = n
+		t.mu.Unlock()
+		return nil
+	}
 	if t.isTop(n) || n.Shortcut {
 		return errPerm // picked items are renamed in the app; shortcuts point elsewhere
 	}
 	if !t.Writable(n) {
 		return errReadOnly
 	}
-	_, newBase := splitPath(to)
 	if strings.HasPrefix(newBase, ".nfs") {
 		// macOS's NFS client "deletes" an open file by renaming it to .nfsXXXX
 		// and removing it once closed. Trash it now and keep serving it.
@@ -547,11 +618,23 @@ func (t *Tree) Rename(from, to string) error {
 		return nil
 	}
 	if clash := nde.byName[newBase]; clash != nil && clash.ID != n.ID {
-		return errExists // Drive allows duplicates; never silently replace a file
+		if clash.local != nil && n.local != nil {
+			clash.local.Discard() // neither is on Drive yet: a program saving a file does this
+		} else {
+			return errExists // Drive allows duplicates; never silently replace a file
+		}
 	}
 	// A folder can't go inside itself.
 	if n.IsDir && strings.HasPrefix(clean(to)+"/", clean(from)+"/") {
 		return errPerm
+	}
+	if n.local != nil {
+		n.local.moveTo(np.ID, newBase)
+		moved := *n
+		moved.Name = newBase
+		t.dropLocal(key(op), n.local, nil)
+		t.addLocal(key(np), &moved)
+		return nil
 	}
 	name := newBase
 	if newBase == oldBase {
@@ -608,6 +691,10 @@ func (t *Tree) Remove(path string, dir bool) error {
 		if !empty {
 			return errNotEmpty
 		}
+	}
+	if n.local != nil {
+		n.local.Discard()
+		return nil
 	}
 	p, _, _, err := t.parentOf(path)
 	if err != nil {

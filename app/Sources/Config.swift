@@ -6,6 +6,8 @@ enum Paths {
     static let config = support.appendingPathComponent("config.json")
     static let token = support.appendingPathComponent("token.json")
     static func token(for accountID: String) -> URL { support.appendingPathComponent("token-\(accountID).json") }
+    static let stoppedUploads = support.appendingPathComponent("Uploads/Stopped")
+    static let kept = support.appendingPathComponent("On This Mac")
     static let mount = home.appendingPathComponent("ISA Mount")
     static let log = home.appendingPathComponent("Library/Logs/ISA Mount.log")
     static let cache = home.appendingPathComponent("Library/Caches/ISA Mount")
@@ -75,6 +77,7 @@ struct AppConfig: Codable {
     var cache_max_gb = 0 // 0 = automatic
     var ahead_mb = 1024
     var workers = 8
+    var limit_mb: Int? // speed limit for transfers, each way
     var account_email: String?
     var custom_client: Bool?
 }

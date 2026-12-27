@@ -3,6 +3,7 @@ import SwiftUI
 struct MenuPanel: View {
     @EnvironmentObject var state: AppState
     @EnvironmentObject var browser: BrowserStore
+    @ObservedObject private var transfers = Transfers.shared
 
     private var dot: Color {
         if state.authProblem || state.needsSetup { return .orange }
@@ -75,19 +76,31 @@ struct MenuPanel: View {
                 }
             }
 
-            ForEach(browser.unzips) { j in
+            if !transfers.active.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
-                        Label("Unzipping \(j.zip)", systemImage: "doc.zipper").lineLimit(1).truncationMode(.middle)
+                        Label(transfers.title, systemImage: "arrow.up.arrow.down.circle").lineLimit(1).truncationMode(.middle)
                         Spacer()
-                        Text(String(format: "%.0f%%", j.progress * 100)).monospacedDigit()
+                        Text(String(format: "%.0f%%", transfers.progress * 100)).monospacedDigit()
                     }
                     .font(.callout)
-                    ProgressView(value: j.progress)
-                    if let left = browser.timeLeft(j) {
-                        Text(left).font(.caption).foregroundStyle(.secondary)
+                    ProgressView(value: transfers.progress)
+                    HStack {
+                        Text(transfers.brief).font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).help(transfers.detail)
+                        Spacer()
+                        if transfers.pausable {
+                            Button("Pause") { transfers.pauseAll() }
+                        } else if transfers.paused {
+                            Button("Resume") { transfers.resumeAll() }
+                        }
                     }
+                    .controlSize(.small)
                 }
+            }
+            if let f = transfers.failed.first {
+                Notice(text: transfers.failed.count == 1 ? "“\(f.name)” didn't finish: \(f.failure ?? "")"
+                       : "\(transfers.failed.count) transfers didn't finish.",
+                       action: "Show") { browser.go(.transfers); showWindow() }
             }
 
             Divider()

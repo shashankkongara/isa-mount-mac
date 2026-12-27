@@ -9,7 +9,18 @@ enum Place: Hashable {
     case recent(String) // account id
     case starred(String)
     case trash(String)
+    case watching
+    case kept // on this Mac
+    case storage
+    case transfers
     case settings
+
+    var showsDrive: Bool {
+        switch self {
+        case .watching, .kept, .storage, .transfers, .settings: return false
+        default: return true
+        }
+    }
 }
 
 struct Crumb: Hashable {
@@ -29,6 +40,7 @@ enum BrowserPrompt: Identifiable {
     case rename(DriveFile)
     case batchRename([DriveFile])
     case moveTo([DriveFile])
+    case share(DriveFile)
 
     var id: String {
         switch self {
@@ -36,6 +48,7 @@ enum BrowserPrompt: Identifiable {
         case .rename(let f): return "rename-\(f.id)"
         case .batchRename(let fs): return "batch-\(fs.count)"
         case .moveTo(let fs): return "move-\(fs.count)"
+        case .share(let f): return "share-\(f.id)"
         }
     }
 }
@@ -77,16 +90,20 @@ final class BrowserStore: ObservableObject {
     @Published var messageIsError = false
     @Published var showInfo = false
     @Published var prompt: BrowserPrompt?
-    @Published private(set) var unzips: [UnzipJob] = [] // running unzips, from the engine
+    @Published var preview: URL? // what Quick Look shows
+    @Published private(set) var previews: [URL] = []
+    @Published private(set) var unzips: [UnzipJob] = [] { didSet { Transfers.shared.jobs = unzips } } // running, from the engine
     @Published private(set) var canGoBack = false
     @Published private(set) var canGoForward = false
     @Published private(set) var undoLabel: String?
     @Published private(set) var cut: [DriveFile] = []
     private var cutAccount: String?
+    private var copied: (files: [DriveFile], account: String, change: Int)? // what Copy put on the clipboard
     @Published var playerPath = UserDefaults.standard.string(forKey: "browser.player") ?? "" {
         didSet { UserDefaults.standard.set(playerPath, forKey: "browser.player") }
     }
 
+    private var paths: [String: URL] = [:] // where the files on screen are in Finder, to drag them there
     private weak var app: AppState?
     private var items: [DriveFile] = []
     private var back: [BrowserLocation] = []
@@ -99,7 +116,6 @@ final class BrowserStore: ObservableObject {
     private var rootIDs: [String: String] = [:] // account id -> My Drive's real folder ID
     private var cache: [BrowserLocation: [DriveFile]] = [:]
     private var watchingJobs = false
-    private var jobSamples: [String: [(Date, Int64)]] = [:] // recent progress, for speed
     private var reportedJobs: Set<String> = []
 
     init() {
@@ -150,28 +166,6 @@ final class BrowserStore: ObservableObject {
         }
     }
 
-    func cancelUnzip(_ j: UnzipJob) {
-        Task { await Engine.cancelJob(j.id) }
-    }
-
-    /// Speed over the last half minute, in bytes per second.
-    func speed(_ j: UnzipJob) -> Double {
-        guard let s = jobSamples[j.id], let a = s.first, let b = s.last, b.0 > a.0 else { return 0 }
-        return Double(b.1 - a.1) / b.0.timeIntervalSince(a.0)
-    }
-
-    /// "about 1 h 20 min left"
-    func timeLeft(_ j: UnzipJob) -> String? {
-        let v = speed(j)
-        guard v > 0, j.total > j.done else { return nil }
-        let secs = Double(j.total - j.done) / v
-        let f = DateComponentsFormatter()
-        f.unitsStyle = .abbreviated
-        f.allowedUnits = secs >= 3600 ? [.hour, .minute] : [.minute, .second]
-        f.maximumUnitCount = 2
-        return f.string(from: secs).map { "about \($0) left" }
-    }
-
     /// Picks up unzips that are running (the menu bar calls this too).
     func checkJobs() {
         Task {
@@ -190,13 +184,6 @@ final class BrowserStore: ObservableObject {
             while true {
                 guard let jobs = await Engine.jobs() else { unzips = []; return }
                 unzips = jobs.filter(\.running)
-                let now = Date()
-                for j in unzips {
-                    var s = jobSamples[j.id] ?? []
-                    s.append((now, j.done))
-                    s.removeAll { now.timeIntervalSince($0.0) > 30 }
-                    jobSamples[j.id] = s
-                }
                 for j in jobs where !j.running && !reportedJobs.contains(j.id) {
                     reportedJobs.insert(j.id)
                     finished(j)
@@ -207,7 +194,45 @@ final class BrowserStore: ObservableObject {
         }
     }
 
+    /// Puts files and folders into a new zip next to them.
+    func zip(_ files: [DriveFile]) {
+        guard let acct = account, let parent = currentFolderID ?? files.first?.parents.first, writable() != nil else { return }
+        let base = files.count == 1 ? (files[0].name as NSString).deletingPathExtension : "Archive"
+        var name = (files.count == 1 && files[0].isFolder ? files[0].name : base) + ".zip"
+        for n in 2..<1000 where items.contains(where: { $0.name == name }) { name = "\(base) \(n).zip" }
+        job("zip", ["account": acct.id, "ids": files.map(\.folderID).joined(separator: ","), "parent": parent, "name": name],
+            "Making “\(name)”. It keeps going if you close this window.")
+    }
+
+    /// Has the engine start something long, and follows it.
+    private func job(_ path: String, _ query: [String: String], _ text: String) {
+        Task {
+            do {
+                try await Engine.ask(path, query, timeout: 30)
+                say(text)
+                watchJobs()
+            } catch { say(error.localizedDescription, error: true) }
+        }
+    }
+
     private func finished(_ j: UnzipJob) {
+        let skipped = j.skipped?.count ?? 0
+        let left = skipped > 0 ? ", \(skipped) left out (\(j.skipped![0]))" : ""
+        let files = "\(j.filesDone) file\(j.filesDone == 1 ? "" : "s")"
+        switch (j.kind, j.state) {
+        case ("copy", "done"): say("Copied “\(j.zip)”: \(files)\(left).", error: skipped > 0)
+        case ("copy", "cancelled"): say("Stopped copying “\(j.zip)”. The files copied so far stay on Drive.")
+        case ("copy", _): say("Copying “\(j.zip)” failed: \(j.error ?? "unknown error")", error: true)
+        case ("zip", "done"): say("Made “\(j.zip)” with \(files)\(left).", error: skipped > 0)
+        case ("zip", "cancelled"): say("Stopped making “\(j.zip)”.")
+        case ("zip", _): say("“\(j.zip)” couldn't be made: \(j.error ?? "unknown error")", error: true)
+        default: unzipped(j)
+        }
+        cache = [:]
+        if isFolderView { load(force: true) }
+    }
+
+    private func unzipped(_ j: UnzipJob) {
         switch j.state {
         case "done":
             let skipped = j.skipped?.count ?? 0
@@ -218,8 +243,6 @@ final class BrowserStore: ObservableObject {
         default:
             say("Unzipping “\(j.zip)” failed: \(j.error ?? "unknown error")", error: true)
         }
-        cache = [:]
-        if isFolderView { load(force: true) }
     }
 
     // MARK: - Where we are
@@ -235,7 +258,7 @@ final class BrowserStore: ObservableObject {
         switch location.place {
         case .folder: return mount.flatMap { app?.account(id: $0.account) }
         case .recent(let a), .starred(let a), .trash(let a): return app?.account(id: a)
-        case .settings: return nil
+        case .watching, .kept, .storage, .transfers, .settings: return nil
         }
     }
 
@@ -245,7 +268,7 @@ final class BrowserStore: ObservableObject {
             switch l.place {
             case .folder(let id): return app?.config.mounts.contains { $0.id == id } ?? false
             case .recent(let a), .starred(let a), .trash(let a): return app?.accounts.contains { $0.id == a } ?? false
-            case .settings: return true
+            case .watching, .kept, .storage, .transfers, .settings: return true
             }
         }
         back.removeAll { !exists($0) }
@@ -268,6 +291,10 @@ final class BrowserStore: ObservableObject {
         case .recent: return "Recent"
         case .starred: return "Starred"
         case .trash: return "Trash"
+        case .watching: return "Continue Watching"
+        case .kept: return "On This Mac"
+        case .storage: return "Storage"
+        case .transfers: return "Transfers"
         case .settings: return "Accounts & Settings"
         }
     }
@@ -276,6 +303,10 @@ final class BrowserStore: ObservableObject {
     func file(_ id: String) -> DriveFile? { items.first { $0.id == id } }
 
     var statusText: String {
+        if location.place == .watching {
+            let n = Watching.shared.items.count
+            return "\(n) video\(n == 1 ? "" : "s")"
+        }
         let sel = selected
         if !sel.isEmpty {
             let bytes = sel.reduce(Int64(0)) { $0 + $1.size }
@@ -377,7 +408,8 @@ final class BrowserStore: ObservableObject {
     // MARK: - Loading
 
     func load(force: Bool = false) {
-        guard location.place != .settings else { items = []; rows = []; return }
+        paths = [:]
+        guard location.place.showsDrive else { items = []; rows = []; return }
         guard let api else {
             items = []
             rows = []
@@ -408,7 +440,7 @@ final class BrowserStore: ObservableObject {
                     case .recent: got = try await api.recent(driveId: nil)
                     case .starred: got = try await api.starredFiles()
                     case .trash: got = try await api.trashedFiles(driveId: nil)
-                    case .settings: got = []
+                    case .watching, .kept, .storage, .transfers, .settings: got = []
                     }
                 }
                 guard mine == loadID else { return }
@@ -420,6 +452,10 @@ final class BrowserStore: ObservableObject {
                 selectAfterLoad = nil
                 if message == loadProblem { message = nil } // other errors stay: a reload doesn't undo them
                 loadProblem = nil
+                if isFolderView, app?.mounted == true, let acct = account {
+                    let found = await Engine.locate(in: loc.crumbs.map(\.id), account: acct.id)
+                    if mine == loadID { paths = found }
+                }
             } catch {
                 guard mine == loadID else { return }
                 loading = false
@@ -465,7 +501,7 @@ final class BrowserStore: ObservableObject {
 
     func searchEverywhere() {
         let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty, location.place != .settings else { return }
+        guard !q.isEmpty, location.place.showsDrive else { return }
         if messageIsError { message = nil }
         var loc = location
         loc.search = q
@@ -517,8 +553,12 @@ final class BrowserStore: ObservableObject {
     /// Opens a file in the video player (or its default app) through the mounted drive.
     func play(_ f: DriveFile, with appURL: URL? = nil) {
         if f.isGoogleDoc { openInDrive(f); return }
+        let kept = account.flatMap { Keeps.shared.copy(of: f, account: $0.id) }
         Task {
-            guard let url = await localURL(for: f) else { return }
+            var there = kept
+            if there == nil { there = await localURL(for: f) }
+            guard let url = there else { return }
+            if f.isVideo, let w = await watched(f) { Watching.shared.note(w) }
             let player = appURL ?? (f.isVideo && !playerPath.isEmpty && FileManager.default.fileExists(atPath: playerPath)
                 ? URL(fileURLWithPath: playerPath) : nil)
             if let player {
@@ -528,6 +568,116 @@ final class BrowserStore: ObservableObject {
                 NSWorkspace.shared.open(url)
             }
         }
+    }
+
+    /// Remembers where a video is, for Continue Watching.
+    private func watched(_ f: DriveFile) async -> Watched? {
+        guard let acct = account else { return nil }
+        var place = isFolderView ? location.crumbs.map(\.id) : []
+        if place.isEmpty {
+            guard let (m, chain) = await ancestry(of: f) else { return nil }
+            place = [m.driveID] + chain.map(\.id)
+        }
+        return Watched(account: acct.id, file: f.folderID, name: f.name, size: f.size, place: place, at: Date())
+    }
+
+    /// Plays a video from Continue Watching, wherever the browser is.
+    func play(_ w: Watched) {
+        Task {
+            let f = DriveFile(id: w.file, name: w.name, mime: "", size: w.size)
+            var there = Keeps.shared.copy(of: f, account: w.account)
+            if there == nil { there = await Engine.locate(account: w.account, ids: w.place + [w.file]) }
+            guard let url = there else {
+                say(app?.mounted == true ? "“\(w.name)” was moved or deleted." : "The drive isn't mounted. Use Mount in the menu bar icon first.", error: true)
+                return
+            }
+            var now = w
+            now.at = Date()
+            Watching.shared.note(now)
+            openKept(url)
+        }
+    }
+
+    func playNext(after w: Watched) {
+        Task {
+            guard let acct = app?.accounts.first(where: { $0.id == w.account }), let api = app?.api(acct), let folder = w.place.last else {
+                say("Its Google account isn't signed in any more.", error: true)
+                return
+            }
+            do {
+                guard let n = Watching.next(after: w.name, in: try await api.contents(of: folder)) else {
+                    say("“\(w.name)” is the last video in its folder.")
+                    return
+                }
+                play(Watched(account: w.account, file: n.folderID, name: n.name, size: n.size, place: w.place, at: Date()))
+            } catch { say(error.localizedDescription, error: true) }
+        }
+    }
+
+    /// Opens a folder of a picked item, with something in it selected.
+    func show(_ id: String, in m: MountItem, folders: [Crumb]) {
+        navigate(BrowserLocation(place: .folder(m.id), crumbs: [Crumb(id: m.driveID, name: m.name)] + folders))
+        selectAfterLoad = id
+    }
+
+    /// Quick Look for the selection, as the space bar does in Finder.
+    func quickLook() {
+        let files = selected.filter { !$0.isGoogleDoc }
+        guard preview == nil, !files.isEmpty else { return }
+        let acct = account?.id ?? ""
+        Task {
+            var urls: [URL] = []
+            for f in files.prefix(20) {
+                if let u = Keeps.shared.copy(of: f, account: acct) { urls.append(u) } else if let u = await localURL(for: f) { urls.append(u) }
+            }
+            previews = urls
+            preview = urls.first
+        }
+    }
+
+    /// Opens a file kept on this Mac, a video in the chosen player.
+    func openKept(_ url: URL) {
+        if DriveFile.videoExts.contains(url.pathExtension.lowercased()), !playerPath.isEmpty,
+           FileManager.default.fileExists(atPath: playerPath) {
+            NSWorkspace.shared.open([url], withApplicationAt: URL(fileURLWithPath: playerPath),
+                                    configuration: NSWorkspace.OpenConfiguration())
+        } else { NSWorkspace.shared.open(url) }
+    }
+
+    // MARK: - On this Mac
+
+    func keep(_ files: [DriveFile]) {
+        guard let acct = account else { return }
+        let real = files.filter { !$0.isGoogleDoc }
+        guard !real.isEmpty else {
+            say("Google Docs, Sheets and Slides can't be kept on a Mac.", error: true)
+            return
+        }
+        Task {
+            do {
+                try await Keeps.shared.add(real, account: acct.id)
+                say("Downloading \(real.count == 1 ? "“\(real[0].name)”" : Self.countText(real.count)). You'll find it under On This Mac.")
+            } catch {
+                say("That can't be kept on this Mac: \(error.localizedDescription)", error: true)
+            }
+            app?.refresh()
+        }
+    }
+
+    func unkeep(_ files: [DriveFile]) {
+        for f in files { if let k = Keeps.shared.keep(of: f, account: account?.id) { Keeps.shared.remove(k) } }
+        say("Removed from this Mac. It's still on Google Drive.")
+    }
+
+    // MARK: - Dragging
+
+    /// What a drag carries: the file itself for Finder and other apps, and its ID for
+    /// a move inside the window.
+    func dragged(_ f: DriveFile) -> NSItemProvider {
+        guard !f.isGoogleDoc, let url = paths[f.folderID] else { return NSItemProvider(object: f.id as NSString) }
+        let p = NSItemProvider(object: url as NSURL)
+        p.registerObject(f.id as NSString, visibility: .all)
+        return p
     }
 
     func revealInFinder(_ f: DriveFile) {
@@ -823,6 +973,74 @@ final class BrowserStore: ObservableObject {
         move(files, into: dest, name: location.crumbs.last?.name ?? "this folder", reload: true)
     }
 
+    /// Copy: puts the files on the Mac's clipboard, to paste in Finder or in another folder here.
+    func copy(_ files: [DriveFile]) {
+        let real = files.filter { !$0.isGoogleDoc }
+        guard !real.isEmpty, let acct = account else {
+            if !files.isEmpty { say("Google Docs, Sheets and Slides can't be copied to a Mac. Use Duplicate instead.", error: true) }
+            return
+        }
+        Task {
+            var urls: [URL] = []
+            for f in real {
+                guard let url = await localURL(for: f) else { return } // it said why
+                urls.append(url)
+            }
+            let board = NSPasteboard.general
+            board.clearContents()
+            board.writeObjects(urls as [NSURL])
+            copied = (real, acct.id, board.changeCount)
+            say("Copied \(real.count == 1 ? "“\(real[0].name)”" : Self.countText(real.count)). Paste with ⌘V in Finder, or in another folder here."
+                + (real.count < files.count ? " Google Docs were left out." : ""))
+        }
+    }
+
+    var canPasteFiles: Bool {
+        currentFolderID != nil && canWrite
+            && NSPasteboard.general.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+    }
+
+    /// Paste: files copied in Finder go up, files copied here are copied by Google itself.
+    func pasteFiles() {
+        let board = NSPasteboard.general
+        guard let c = copied, c.change == board.changeCount else {
+            let urls = (board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+            if !urls.isEmpty { upload(urls) }
+            return
+        }
+        guard let api = writable() else { return }
+        guard let dest = currentFolderID else {
+            say("Open a folder first, then paste.", error: true)
+            return
+        }
+        let files = c.files
+        if c.account != account?.id || files.contains(where: \.isFolder) {
+            // Between accounts it all passes through this Mac, but isn't saved on it.
+            job("copy", ["account": c.account, "ids": files.map(\.folderID).joined(separator: ","), "to": account?.id ?? "", "parent": dest],
+                "Copying \(files.count == 1 ? "“\(files[0].name)”" : Self.countText(files.count)). It keeps going if you close this window.")
+            return
+        }
+        let loc = location
+        Task {
+            var made: [UndoOp.Step] = []
+            let (done, failure) = await each(files) { f in
+                let twin = location == loc && items.contains { $0.name == f.name }
+                let got = twin ? try await api.copy(f, named: Self.copyName(f.name), into: dest)
+                    : try await api.copy(f, named: f.name, into: dest)
+                made.append(.trash(id: got.id))
+                if location == loc { items.append(got); rebuild() }
+            }
+            push(UndoOp.count(done.count, "Paste", "Paste of # Items"), made)
+            changed()
+            report(done.isEmpty ? nil : "Pasted \(Self.countText(done.count)).", failure)
+        }
+    }
+
+    private static func copyName(_ name: String) -> String {
+        let (base, ext) = ((name as NSString).deletingPathExtension, (name as NSString).pathExtension)
+        return ext.isEmpty ? "\(base) copy" : "\(base) copy.\(ext)"
+    }
+
     func undo() {
         guard var op = undoStack.popLast() else { return }
         undoLabel = undoStack.last?.label
@@ -859,8 +1077,23 @@ final class BrowserStore: ObservableObject {
 
     // MARK: - Uploading
 
+    /// Files copied in with Finder have arrived: show them here too.
+    func finderUploadsLanded() {
+        cache = [:]
+        if isFolderView, !loading { load(force: true) }
+    }
+
+    func stopFinderUploads(_ id: String = "") {
+        Task {
+            let n = await Engine.stopUploads(id)
+            say(n == 0 ? "Nothing was left to stop." : "Stopped. \(n == 1 ? "The file that wasn't uploaded is" : "The \(n) files that weren't uploaded are") in the Mac's Trash.")
+        }
+    }
+
     /// Uploads files and folders dropped from Finder into the folder on screen.
     func upload(_ urls: [URL]) {
+        let here = Set(paths.values.map(\.path))
+        if !urls.isEmpty, urls.allSatisfy({ here.contains($0.path) }) { return } // dragged and let go in the same place
         guard currentFolderID != nil else {
             say("Open a folder first, then drop files into it.", error: true)
             return

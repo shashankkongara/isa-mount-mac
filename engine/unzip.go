@@ -209,45 +209,9 @@ func (d *Drive) Upload(ctx context.Context, parentID, name string, size int64, m
 	if err != nil {
 		return nil, err
 	}
-	meta := map[string]any{"name": driveName(name), "parents": []string{parentID}}
-	if !mtime.IsZero() {
-		meta["modifiedTime"] = mtime.UTC().Format(time.RFC3339)
-	}
-	body, _ := json.Marshal(meta)
-	initURL := d.apiBase + "/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=" + nodeFields
-
-	// Start the session. Creating a session makes nothing on Drive yet, so it's safe to retry.
-	var session string
-	var last error
-	for attempt := 0; attempt < 6 && session == ""; attempt++ {
-		if attempt > 0 && backoffCtx(ctx, attempt, last) != nil {
-			return nil, ctx.Err()
-		}
-		req, _ := http.NewRequestWithContext(ctx, "POST", initURL, bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json; charset=utf-8")
-		req.Header.Set("X-Upload-Content-Length", strconv.FormatInt(size, 10))
-		resp, err := d.client.Do(req)
-		if err != nil {
-			if last = err; isFatal(err) || ctx.Err() != nil {
-				return nil, err
-			}
-			continue
-		}
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		resp.Body.Close()
-		if resp.StatusCode != 200 {
-			if last = classify(resp.StatusCode, b); isFatal(last) {
-				return nil, last
-			}
-			continue
-		}
-		session = resp.Header.Get("Location")
-		if session == "" {
-			return nil, errors.New("drive: upload session has no address")
-		}
-	}
-	if session == "" {
-		return nil, last
+	session, err := d.newSession(ctx, parentID, name, size, mtime)
+	if err != nil {
+		return nil, err
 	}
 
 	buf := make([]byte, min(int64(uploadChunk), max(size, 1)))
@@ -314,6 +278,51 @@ func (d *Drive) Upload(ctx context.Context, parentID, name string, size int64, m
 	return nil, fmt.Errorf("drive: upload of %s didn't finish", name)
 }
 
+// newSession announces an upload to Google and returns the address to send it to.
+func (d *Drive) newSession(ctx context.Context, parentID, name string, size int64, mtime time.Time) (string, error) {
+	meta := map[string]any{"name": driveName(name), "parents": []string{parentID}}
+	if !mtime.IsZero() {
+		meta["modifiedTime"] = mtime.UTC().Format(time.RFC3339)
+	}
+	body, _ := json.Marshal(meta)
+	initURL := d.apiBase + "/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=" + nodeFields
+
+	// Creating a session makes nothing on Drive yet, so it's safe to retry.
+	var session string
+	var last error
+	for attempt := 0; attempt < 6 && session == ""; attempt++ {
+		if attempt > 0 && backoffCtx(ctx, attempt, last) != nil {
+			return "", ctx.Err()
+		}
+		req, _ := http.NewRequestWithContext(ctx, "POST", initURL, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json; charset=utf-8")
+		req.Header.Set("X-Upload-Content-Length", strconv.FormatInt(size, 10))
+		resp, err := d.client.Do(req)
+		if err != nil {
+			if last = err; isFatal(err) || ctx.Err() != nil {
+				return "", err
+			}
+			continue
+		}
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			if last = classify(resp.StatusCode, b); isFatal(last) {
+				return "", last
+			}
+			continue
+		}
+		session = resp.Header.Get("Location")
+		if session == "" {
+			return "", errors.New("drive: upload session has no address")
+		}
+	}
+	if session == "" {
+		return "", last
+	}
+	return session, nil
+}
+
 // putChunk sends data at offset start. start < 0 asks for the upload's state.
 // It returns the finished file, or how many bytes Google now has.
 func (d *Drive) putChunk(ctx context.Context, session string, data []byte, start, total int64) (*Node, int64, error) {
@@ -329,6 +338,11 @@ func (d *Drive) putChunk(ctx context.Context, session string, data []byte, start
 	if err != nil {
 		return nil, 0, err
 	}
+	return sessionReply(resp, total)
+}
+
+// sessionReply reads Google's answer to a piece of an upload.
+func sessionReply(resp *http.Response, total int64) (*Node, int64, error) {
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	resp.Body.Close()
 	switch {
@@ -366,11 +380,16 @@ type zipDrive interface {
 	Get(ctx context.Context, id string) (*Node, error)
 	Mkdir(ctx context.Context, parentID, name string) (*Node, error)
 	Upload(ctx context.Context, parentID, name string, size int64, mtime time.Time, r io.Reader, progress func(int64)) (*Node, error)
+	Lister
+	Contents(ctx context.Context, folderID string) ([]string, error)
+	Copy(ctx context.Context, id, parentID, name string) (*Node, error)
+	Trash(ctx context.Context, id string) error
 }
 
-// UnzipJob is one unpacking, as the app sees it on /jobs.
+// UnzipJob is one unpacking, packing or copying, as the app sees it on /jobs.
 type UnzipJob struct {
 	ID        string   `json:"id"`
+	Kind      string   `json:"kind"` // unzip, zip, copy
 	Account   string   `json:"account"`
 	Zip       string   `json:"zip"`
 	ZipID     string   `json:"zip_id"`
@@ -414,11 +433,18 @@ func (u *Unzipper) Start(acct, zipID, parent, folder string) (*UnzipJob, error) 
 	if parent == "" {
 		return nil, errors.New("missing parent folder")
 	}
+	j := &UnzipJob{Kind: "unzip", Account: acct, ZipID: zipID, Parent: parent, Folder: folder}
+	u.begin(j, func(ctx context.Context) error { return u.unpack(ctx, d, j) })
+	return j, nil
+}
+
+// begin puts a job in the list and starts its work.
+func (u *Unzipper) begin(j *UnzipJob, work func(context.Context) error) {
 	id := make([]byte, 6)
 	rand.Read(id)
 	ctx, cancel := context.WithCancel(context.Background())
-	j := &UnzipJob{ID: hex.EncodeToString(id), Account: acct, ZipID: zipID, Parent: parent,
-		Folder: folder, State: "reading", Started: time.Now().Unix(), cancel: cancel, done: new(atomic.Int64)}
+	j.ID, j.State, j.Started = hex.EncodeToString(id), "reading", time.Now().Unix()
+	j.cancel, j.done = cancel, new(atomic.Int64)
 	u.mu.Lock()
 	// keep the list short: drop old finished jobs
 	if len(u.jobs) > 20 {
@@ -434,9 +460,8 @@ func (u *Unzipper) Start(acct, zipID, parent, folder string) (*UnzipJob, error) 
 	u.mu.Unlock()
 	go func() {
 		defer u.awake()()
-		u.run(ctx, d, j)
+		u.run(ctx, j, work)
 	}()
-	return j, nil
 }
 
 // Running says whether any unzip is still going.
@@ -486,7 +511,7 @@ func (u *Unzipper) List() []UnzipJob {
 	defer u.mu.Unlock()
 	out := make([]UnzipJob, 0, len(u.jobs))
 	for _, j := range u.jobs {
-		s := UnzipJob{ID: j.ID, Account: j.Account, Zip: j.Zip, ZipID: j.ZipID, Folder: j.Folder,
+		s := UnzipJob{ID: j.ID, Kind: j.Kind, Account: j.Account, Zip: j.Zip, ZipID: j.ZipID, Folder: j.Folder,
 			FolderID: j.FolderID, Parent: j.Parent, State: j.State, Error: j.Error,
 			Skipped: append([]string(nil), j.Skipped...), Files: j.Files, FilesDone: j.FilesDone,
 			Total: j.Total, Current: j.Current, Started: j.Started, Finished: j.Finished}
@@ -524,8 +549,8 @@ func junkEntry(parts []string) bool {
 	return parts[0] == "__MACOSX" || last == ".DS_Store" || last == "Thumbs.db" || strings.HasPrefix(last, "._")
 }
 
-func (u *Unzipper) run(ctx context.Context, d zipDrive, j *UnzipJob) {
-	err := u.unpack(ctx, d, j)
+func (u *Unzipper) run(ctx context.Context, j *UnzipJob, work func(context.Context) error) {
+	err := work(ctx)
 	// Refresh the mount before reporting the end, so the new folder is there
 	// when the app looks.
 	if j.FolderID != "" && u.changed != nil {
@@ -545,7 +570,7 @@ func (u *Unzipper) run(ctx context.Context, d zipDrive, j *UnzipJob) {
 		}
 	})
 	j.cancel()
-	log.Printf("unzip %s (%s): %s %v", j.Zip, j.ID, j.State, err)
+	log.Printf("%s %s (%s): %s %v", j.Kind, j.Zip, j.ID, j.State, err)
 }
 
 func friendlyUnzipError(err error) string {

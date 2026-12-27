@@ -32,6 +32,8 @@ type mac struct {
 	cmd    *exec.Cmd
 	log    bytes.Buffer
 	exited chan struct{}
+	args   []string
+	upDir  string
 }
 
 func startEngine(t *testing.T, c *cloud, accounts []map[string]any, mounts []map[string]any) *mac {
@@ -59,15 +61,11 @@ func startEngine(t *testing.T, c *cloud, accounts []map[string]any, mounts []map
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := &mac{t: t, mnt: filepath.Join(dir, "ISA Mount"), status: l.Addr().String(), exited: make(chan struct{})}
+	m := &mac{t: t, mnt: filepath.Join(dir, "ISA Mount"), status: l.Addr().String(), upDir: filepath.Join(dir, "uploads")}
 	l.Close()
-	m.cmd = exec.Command(bin, "-config", filepath.Join(dir, "config.json"), "-mount", m.mnt,
-		"-cache", filepath.Join(dir, "cache", "blocks"), "-status", m.status, "-dir-ttl", "1s")
-	m.cmd.Stdout, m.cmd.Stderr = &m.log, &m.log
-	if err := m.cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	go func() { m.cmd.Wait(); close(m.exited) }()
+	m.args = []string{bin, "-config", filepath.Join(dir, "config.json"), "-mount", m.mnt,
+		"-cache", filepath.Join(dir, "cache", "blocks"), "-uploads", m.upDir, "-keep", filepath.Join(dir, "keep"), "-status", m.status, "-dir-ttl", "1s"}
+	m.start()
 	t.Cleanup(func() {
 		m.cmd.Process.Signal(syscall.SIGTERM)
 		select {
@@ -83,6 +81,17 @@ func startEngine(t *testing.T, c *cloud, accounts []map[string]any, mounts []map
 		}
 	})
 	return m
+}
+
+func (m *mac) start() {
+	m.cmd = exec.Command(m.args[0], m.args[1:]...)
+	m.cmd.Stdout, m.cmd.Stderr = &m.log, &m.log
+	if err := m.cmd.Start(); err != nil {
+		m.t.Fatal(err)
+	}
+	exited, cmd := make(chan struct{}), m.cmd
+	m.exited = exited
+	go func() { cmd.Wait(); close(exited) }()
 }
 
 func (m *mac) call(method, path string, out any) (int, string) {
@@ -250,8 +259,10 @@ func TestMountedDrive(t *testing.T) {
 	if err := os.Remove(in("Ben/clip.mp4")); !errors.Is(err, syscall.EACCES) {
 		t.Errorf("rm in a read-only account: %v", err)
 	}
-	if err := os.WriteFile(in("Anna/new.txt"), []byte("x"), 0o644); !errors.Is(err, syscall.EACCES) {
-		t.Errorf("writing a file: %v", err)
+	for _, p := range []string{"Ben/new.txt", "Ben/clip.mp4", "Anna/Movies/Am\u00e9lie (2).mkv", "new.txt"} {
+		if err := os.WriteFile(in(p), []byte("x"), 0o644); !errors.Is(err, syscall.EACCES) {
+			t.Errorf("writing %s: %v", p, err)
+		}
 	}
 
 	// Something new on Drive shows up by itself after a while, or at once with Refresh.
@@ -279,6 +290,245 @@ func TestMountedDrive(t *testing.T) {
 		m.call("GET", "/status", &st)
 		return !st.Accounts[0].SignIn && st.Accounts[1].SignIn
 	})
+}
+
+// Files copied and moved into the drive the way Finder does it end up on Google Drive.
+func TestCopyIntoDrive(t *testing.T) {
+	c := newCloud()
+	c.add("anna", "mov", "root", "Movies", folderMime, 0)
+	c.add("anna", "old", "mov", "old.mkv", video, 1000)
+	m := startEngine(t, c, []map[string]any{{"id": "anna", "email": "anna@x", "can_write": true}},
+		[]map[string]any{{"name": "Anna", "id": "root", "account": "anna"}})
+	m.waitFor("mounted")
+	in := func(p string) string { return filepath.Join(m.mnt, p) }
+	src := t.TempDir()
+	random := func(name string, size int) []byte {
+		t.Helper()
+		b := make([]byte, size)
+		rand.New(rand.NewSource(int64(size))).Read(b)
+		os.MkdirAll(filepath.Dir(filepath.Join(src, name)), 0o755)
+		if err := os.WriteFile(filepath.Join(src, name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		when := time.Date(2020, 5, 6, 7, 8, 9, 0, time.UTC)
+		os.Chtimes(filepath.Join(src, name), when, when)
+		return b
+	}
+	sh := func(cmd string, args ...string) {
+		t.Helper()
+		if out, err := exec.Command(cmd, args...).CombinedOutput(); err != nil {
+			t.Errorf("%s %v: %v %s", cmd, args, err, out)
+		}
+	}
+	onDrive := func(name string) *item { // the one that isn't in the trash
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		for _, f := range c.accounts["anna"] {
+			if f.Name == name && !f.Trashed {
+				return f
+			}
+		}
+		return nil
+	}
+	arrives := func(name string, want []byte, folder string) {
+		t.Helper()
+		m.within(20*time.Second, name+" is on Drive", func() bool { return onDrive(name) != nil })
+		if f := onDrive(name); f != nil {
+			if !bytes.Equal(f.data, want) {
+				t.Errorf("%s arrived with other content (%d bytes, want %d)", name, len(f.data), len(want))
+			}
+			if folder != "" && !f.in(folder) {
+				t.Errorf("%s is in %v", name, f.Parents)
+			}
+		}
+	}
+	idle := func() {
+		t.Helper()
+		m.within(20*time.Second, "nothing is left to upload", func() bool {
+			var st status
+			m.call("GET", "/status", &st)
+			left, _ := filepath.Glob(m.upDir + "/*")
+			return st.Uploads.ToGo == 0 && len(st.Uploads.Failed) == 0 && len(left) == 0
+		})
+	}
+
+	// A copy, on a connection that drops twice.
+	big := random("film.mkv", 90<<20+123)
+	c.mu.Lock()
+	c.trouble = append(c.trouble, trouble{"session", 503, 2})
+	c.mu.Unlock()
+	sh("cp", "-p", src+"/film.mkv", in("Movies/film.mkv"))
+	if st, err := os.Stat(in("Movies/film.mkv")); err != nil || st.Size() != int64(len(big)) || st.ModTime().Year() != 2020 {
+		t.Errorf("right after copying: %v %v", st, err)
+	}
+	if got, err := os.ReadFile(in("Movies/film.mkv")); err != nil || !bytes.Equal(got, big) {
+		t.Errorf("reading it before it's on Drive: %d bytes, %v", len(got), err)
+	}
+	arrives("film.mkv", big, "mov")
+	idle()
+	if got, err := os.ReadFile(in("Movies/film.mkv")); err != nil || !bytes.Equal(got, big) {
+		t.Errorf("reading it from Drive: %d bytes, %v", len(got), err)
+	}
+	if got := m.ls("Movies"); got != "film.mkv|old.mkv" {
+		t.Errorf("Movies: %s", got)
+	}
+
+	// A folder is moved in; an empty file and one with an accent are in it.
+	one, two := random("Season/E\u0301 1.txt", 5000), random("Season/Extras/two.bin", 3<<20)
+	random("Season/empty", 0)
+	sh("mv", src+"/Season", in("Season"))
+	arrives("\u00c9 1.txt", one, "")
+	arrives("two.bin", two, "")
+	arrives("empty", nil, "")
+	idle()
+	if got := m.ls("Season") + " " + m.ls("Season/Extras"); got != "empty|\u00c9 1.txt|Extras two.bin" && got != "Extras|empty|\u00c9 1.txt two.bin" {
+		t.Errorf("Season: %s", got)
+	}
+
+	// Renamed and moved while it goes up; another is deleted, a third written to again.
+	slow := func(n int) {
+		c.mu.Lock()
+		c.trouble = append(c.trouble, trouble{"slow", 1500, n})
+		c.mu.Unlock()
+	}
+	sending := func(name string) {
+		t.Helper()
+		m.within(10*time.Second, name+" goes up", func() bool {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			for _, u := range c.uploads {
+				if u.file.Name == name && int64(len(u.file.data)) == u.size {
+					return true
+				}
+			}
+			return false
+		})
+	}
+	a := random("a.bin", 1<<20)
+	slow(1)
+	sh("cp", src+"/a.bin", in("a.bin"))
+	sending("a.bin")
+	if err := os.Rename(in("a.bin"), in("Movies/b.bin")); err != nil {
+		t.Error(err)
+	}
+	arrives("b.bin", a, "mov")
+	idle()
+	random("c.bin", 2<<20)
+	slow(1)
+	sh("cp", src+"/c.bin", in("c.bin"))
+	sending("c.bin")
+	if err := os.Remove(in("c.bin")); err != nil {
+		t.Error(err)
+	}
+	idle()
+	m.within(5*time.Second, "a file deleted on its way isn't on Drive", func() bool { return onDrive("c.bin") == nil })
+	if got := m.ls(""); got != ".metadata_never_index|Movies|Season" {
+		t.Errorf("top: %s", got)
+	}
+
+	// A program saves by writing a new file over the last one.
+	os.WriteFile(in("note.txt"), []byte("first"), 0o644)
+	os.WriteFile(in("note.tmp"), []byte("second"), 0o644)
+	if err := os.Rename(in("note.tmp"), in("note.txt")); err != nil {
+		t.Error(err)
+	}
+	f, err := os.OpenFile(in("note.txt"), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString(" thoughts")
+	f.Close()
+	arrives("note.txt", []byte("second thoughts"), "")
+	idle()
+
+	// The engine is killed in the middle: the next one carries on.
+	moved := random("moved.bin", 70<<20)
+	c.mu.Lock()
+	c.trouble = append(c.trouble, trouble{"session", 503, 1 << 30})
+	c.mu.Unlock()
+	sh("mv", src+"/moved.bin", in("Movies/moved.bin"))
+	m.within(10*time.Second, "half of it is there", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		for _, u := range c.uploads {
+			if u.file.Name == "moved.bin" && len(u.file.data) > 0 {
+				return true
+			}
+		}
+		return false
+	})
+	m.cmd.Process.Kill()
+	<-m.exited
+	forceUnmount(m.mnt)
+	c.mu.Lock()
+	c.trouble = nil
+	c.mu.Unlock()
+	m.start()
+	m.waitFor("mounted")
+	arrives("moved.bin", moved, "mov")
+	idle()
+
+	// Drive is full: it says so, keeps the file, and Try Again sends it.
+	d := random("d.bin", 1000)
+	c.mu.Lock()
+	c.trouble = []trouble{{"/upload", 403, 1}}
+	c.mu.Unlock()
+	sh("mv", src+"/d.bin", in("d.bin"))
+	m.within(10*time.Second, "a refused upload is listed", func() bool {
+		var st status
+		m.call("GET", "/status", &st)
+		return len(st.Uploads.Failed) == 1 && st.Uploads.Failed[0].Name == "d.bin"
+	})
+	if got, _ := os.ReadFile(in("d.bin")); !bytes.Equal(got, d) {
+		t.Error("the refused file can't be read any more")
+	}
+	m.call("POST", "/uploads/retry", nil)
+	arrives("d.bin", d, "")
+	idle()
+
+	// Pause holds an upload, also over a restart; Resume sends the rest.
+	p := random("p.bin", 80<<20)
+	if code, _ := m.call("POST", "/limit?mb=20", nil); code != 200 {
+		t.Errorf("limit: %d", code)
+	}
+	item := func() uploadItem {
+		var st status
+		m.call("GET", "/status", &st)
+		if len(st.Uploads.Items) != 1 {
+			return uploadItem{}
+		}
+		return st.Uploads.Items[0]
+	}
+	sh("mv", src+"/p.bin", in("p.bin"))
+	m.within(10*time.Second, "p.bin goes up", func() bool { return item().Sent > 10<<20 })
+	m.call("POST", "/uploads/pause?id="+item().ID, nil)
+	m.within(5*time.Second, "it is paused", func() bool { return item().State == "paused" })
+	m.cmd.Process.Signal(syscall.SIGTERM)
+	<-m.exited
+	m.start()
+	m.waitFor("mounted")
+	time.Sleep(time.Second)
+	if it := item(); it.State != "paused" || onDrive("p.bin") != nil {
+		t.Errorf("paused, after a restart: %+v", it)
+	}
+	m.call("POST", "/uploads/resume", nil)
+	arrives("p.bin", p, "")
+	idle()
+
+	// Stop leaves the file on this Mac.
+	e := random("e.bin", 1000)
+	slow(1)
+	sh("mv", src+"/e.bin", in("e.bin"))
+	sending("e.bin")
+	m.call("POST", "/uploads/stop", nil)
+	kept, _ := filepath.Glob(m.upDir + "/Stopped/*/e.bin")
+	if len(kept) != 1 {
+		t.Fatalf("kept: %v", kept)
+	}
+	if got, _ := os.ReadFile(kept[0]); !bytes.Equal(got, e) {
+		t.Error("the stopped file isn't whole")
+	}
+	m.within(5*time.Second, "a stopped file isn't on Drive", func() bool { return onDrive("e.bin") == nil })
 }
 
 func TestEngineWaitsForSignIn(t *testing.T) {
