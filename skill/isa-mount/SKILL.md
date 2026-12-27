@@ -210,4 +210,4 @@ with the user's player and audio route before concluding "it works".
 3. On the Mac: `bash build.sh`, quit the app, `ditto` the build into `/Applications`, `open` it.
 4. Engine changes need an engine restart (check playback first). App-only changes don't.
 5. Verify: `mount | grep "ISA Mount"`, `curl 127.0.0.1:5574/status`, the window/front checks, and `scripts/playback_health.py` (preferred), `iina_seek_test.py` or `play_sim.py` for streaming.
-6. Commit + push to `isa-mount-mac`. Update the README (+ diagrams) and this skill (repo `skill/` and `~/.claude/skills/isa-mount` on the Mac).
+6. Stop and let the user try it. Only after they say it works: commit + push to `isa-mount-mac`, and update the README (+ diagrams) and this skill (repo `skill/` and `~/.claude/skills/isa-mount` on the Mac).
