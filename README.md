@@ -19,7 +19,10 @@ ISA Mount is **one Mac app** that does it all:
 - **Several drives or folders at once**, from **several Google accounts**, each a folder under `~/ISA Mount`.
 - **A built-in file browser:** sort by date, search the whole drive, see thumbnails, play,
   rename, move, make folders, trash with undo, upload, and **unzip zips that are on Drive**.
+- **Copy both ways, fast:** copy, paste or drag files between your Mac and Google Drive, in Finder
+  or in the app. Several go at once, and every file is checked on arrival.
 - **Organise from Finder too:** rename, move, new folder and Move to Trash change Google Drive.
+- **Keep on this Mac**, **Continue Watching**, **Share**, **Storage** and an **auto-upload folder**.
 - **Refresh** picks up new files at once, even while a video plays.
 - **A streaming engine built for video** that plays 90 GB 4K remuxes smoothly, seeking included.
 - **A menu bar icon** with status, speed, what's playing and unzip progress.
@@ -122,7 +125,7 @@ The ISA Mount window is a file browser for your drives, so you don't need Finder
 
 | Part | What it does |
 |---|---|
-| **Sidebar** | Your drives, then **Recent**, **Starred** and **Trash** for each account, and **Accounts & Settings**. |
+| **Sidebar** | Your drives, then **Recent**, **Starred** and **Trash** for each account, **Continue Watching**, **On This Mac**, **Transfers**, **Storage**, and **Accounts & Settings**. |
 | **List** | Name, Date Modified, Size, Kind. Click a column to sort; it starts newest first. **Folders on top** and **Videos and folders only** are in the filter menu. |
 | **Thumbnails** | ⌘1 switches to a grid with video thumbnails and lengths. |
 | **Search** | Typing filters the folder you're in. Press **Return** to search the whole drive. |
@@ -130,7 +133,16 @@ The ISA Mount window is a file browser for your drives, so you don't need Finder
 | **Play** | Double-click. Right-click → **Open With** for another player, or set **Play videos with** in Settings. |
 | **Organise** | Rename (⇧⌘R, or several at once with find and replace), **New Folder** (⇧⌘N), drag onto a folder, the path bar or the sidebar to move, **Move to…** (⇧⌘M), Cut / Move Files Here (⇧⌘X / ⇧⌘V), Duplicate, Star, Copy Link, Open in Google Drive, Show in Finder. |
 | **Trash** | ⌘⌫ moves to Google Drive's trash; **⌘Z** undoes the last rename, move, trash or new folder, also when you've gone to another folder or account since. **Put Back** in the Trash view restores. Nothing is ever deleted permanently. |
-| **Upload** | Drag files or whole folders from Finder into the window. Three files go up at a time, a banner shows how far they are, and **Stop** ends them. After a dropped connection an upload carries on where it was; one that failed can be tried again. Uploads run in the app, so quitting asks first. |
+| **Quick Look** | Press **Space** to look at the selected files, as in Finder. |
+| **Copy** | ⌘C and ⌘V, or **Copy** and **Paste** in the right-click menu: within a drive, to another account, or into Finder. You can also drag a file out of the window. See [Copying files](#copying-files). |
+| **Upload** | Drag files or whole folders from Finder into the window. Five files go up at a time. After a dropped connection an upload carries on where it was; one that failed can be tried again. Uploads run in the app, so quitting asks first. |
+| **Transfers** | Everything that is going up or down, with speed and time left. **Pause**, **Resume**, **Stop**, and a speed limit that leaves room for a film. |
+| **Keep on This Mac** | Right-click a file or folder to download it for offline use. It's listed under **On This Mac**, where one click removes the copy again. |
+| **Continue Watching** | The videos you opened last, with **Next Episode** for the one that comes after it in its folder. |
+| **Share** | Right-click → **Share…** gives someone access by email, or everyone who has the link, and shows who can open the file now. |
+| **Zip** | **Put in a Zip** makes a zip next to the files. It holds them together but doesn't make them smaller. |
+| **Storage** | The largest folders and files of a drive, and files that are there twice. |
+| **Auto-upload** | Right-click an empty spot in a folder → **Auto-Upload a Mac Folder Here…**. Files you add to that Mac folder from then on go up once each, while ISA Mount is open. |
 | **Unzip** | Right-click a `.zip` → **Unzip to Folder**. See below. |
 
 ### Organising in Finder
@@ -138,8 +150,21 @@ The ISA Mount window is a file browser for your drives, so you don't need Finder
 With full access, Finder changes Google Drive directly: **rename** (click the name),
 **move** (drag into a folder), **New Folder** (⇧⌘N) and **Move to Trash** (⌘⌫, goes to Drive's
 trash). The items you added at the top level can't be renamed or moved, folders must be empty
-before Finder deletes them, and copying files *into* the drive from Finder isn't supported:
-use the browser's upload instead.
+before Finder deletes them.
+
+### Copying files
+
+Copy, paste, move or drag, in Finder or in the ISA Mount window. There is nothing to switch on.
+
+- **To your Mac:** a long copy uses up to 16 connections, so it's usually as fast as your line.
+- **To Google Drive with Finder:** Finder is done almost at once, because it hands the file to ISA
+  Mount, which uploads it in the background (up to eight at a time). That needs free disk space for
+  the copy, and it carries on after a restart. **Transfers** shows when a file really is on Google
+  Drive, or why it isn't, for example because the drive is full.
+- **Between two accounts:** copy in one, paste in the other. The bytes pass through your Mac without
+  being saved on it.
+- **Stop** puts files that weren't uploaded yet in the Mac's Trash: after a move they are the only copy.
+- Google allows 750 GB of uploads per person per day.
 
 ### Unzipping zips on Drive
 
@@ -160,7 +185,7 @@ bar menu) shows percent, speed and time left; **Stop** ends it and keeps what's 
 **Accounts & Settings → Add another Google account**. Each account's drives can be browsed and
 added separately; its ⋯ menu has **Sign in again…** and **Remove account…**. When two items have
 the same name, the app shows the account below it, and Finder calls the second one
-*My Drive (2)*. Moving files between two accounts isn't possible (Google doesn't allow it).
+*My Drive (2)*. Files can be copied from one account to another, but not moved (Google doesn't allow it).
 
 ### Menu bar icon
 
@@ -174,7 +199,7 @@ the same name, the app shows the account below it, and Finder calls the second o
 The panel shows:
 - your account, and each mounted item (click one to open it in Finder),
 - download speed, cache size, and the file that's playing,
-- unzips in progress,
+- transfers in progress,
 - **Open ISA Mount folder**, **Browse files…**, **Refresh**, **Mount/Unmount**,
   **Restart (clears cache)**, **Show log**, **Quit**.
 
@@ -187,6 +212,7 @@ The panel shows:
 | **Appearance** | *Like the Mac*, *Light* or *Dark*, and the [dark theme](#dark-themes). |
 | **Cache size** | *Automatic* (25% of free space, 20–150 GB) or a fixed size. Only watched parts are stored, the last 5 GB of your disk are left alone, and **the cache is wiped at every restart**. |
 | **Play videos with** | The player the browser opens videos in. |
+| **Auto-upload** | The Mac folders that upload by themselves; **−** stops one. |
 | **Open ISA Mount at login** | Shows the menu bar icon after login. (The drive mounts either way.) |
 | **Optimize IINA for streaming** | Turns off three IINA features that read dozens of files at once on a network drive ([why](#why-optimize-iina)). |
 | **Advanced** | Use **your own Google client ID** instead of the built-in one, restart the engine, open the log. |
@@ -297,8 +323,9 @@ web pages:
 |---|---|
 | `GET /status` | Version, state (`starting`, `waiting` for Google, `mounted`, `sign_in` needed), open files, speed, cache, accounts, the last problem |
 | `GET /locate?account=…&ids=…` | Where a Drive file is under `~/ISA Mount` |
-| `GET /jobs` | Unzips |
-| `POST /refresh`, `/unzip`, `/jobs/cancel` | Changes; they need the header `X-ISA-Mount: 1` |
+| `GET /locate/in?account=…&ids=…` | The same for everything in a folder |
+| `GET /jobs` | Unzips, zips and copies between accounts |
+| `POST /refresh`, `/unzip`, `/zip`, `/copy`, `/jobs/cancel`, `/uploads/…`, `/keeps/…`, `/limit` | Changes; they need the header `X-ISA-Mount: 1` |
 
 ### Where ISA Mount keeps things
 
@@ -307,6 +334,7 @@ web pages:
 | Your drives in Finder | `~/ISA Mount` |
 | Background engine | launchd agent `com.isamount.engine`, status at `127.0.0.1:5574` |
 | Settings and Google login | `~/Library/Application Support/ISA Mount/config.json` and `token-*.json` (only you can read them) |
+| Files waiting to go up, and files kept on this Mac | `~/Library/Application Support/ISA Mount/Uploads` and `On This Mac` |
 | Cache and log | `~/Library/Caches/ISA Mount`, `~/Library/Logs/ISA Mount.log` |
 
 Updating from a version that used older internal names moves your settings, sign-ins and
@@ -414,7 +442,7 @@ You can turn them back on in IINA's settings any time.
   are removed, also from a video that is still open.
 - Your logins are in `token-<account>.json`, readable only by your user account. Without full
   access the drive is read-only; with it, ISA Mount only changes files when you rename, move,
-  trash, upload or unzip.
+  trash, copy, upload, share, zip or unzip.
 
 ---
 
@@ -454,7 +482,7 @@ needs a Google account: they use a small stand-in for Google Drive.
 |---|---|
 | **The engine**, on any OS | `cd engine && go test -race -tags nofuse -skip TestSimulated .` |
 | **Streaming**: a player watches, seeks and pauses on four kinds of internet line, in simulated time. It reports how long starts and seeks take and how much it buffers, and fails when that gets worse. | `cd engine && go test -v -tags nofuse -run TestSimulated .` |
-| **A drive that is really mounted**, on macOS with FUSE-T or Linux with `libfuse-dev` | `cd engine && go test -v -run 'TestMountedDrive\|TestEngineWaitsForSignIn' .` |
+| **A drive that is really mounted**, on macOS with FUSE-T or Linux with `libfuse-dev` | `cd engine && go test -v -run 'TestMountedDrive\|TestEngineWaitsForSignIn\|TestCopyIntoDrive' .` |
 | **The app**: installs it with two pretend accounts, checks opening, undo, uploads and changes while a film is open, and takes pictures of its windows. Only for a Mac without ISA Mount, such as GitHub's. | `bash app/checks/try.sh` |
 
 ## 7. Troubleshooting
@@ -469,16 +497,17 @@ needs a Google account: they use a small stand-in for Google Drive.
 | An item is missing in Finder | **Accounts & Settings** says why next to it: it was deleted on Drive, for example, or isn't shared with that account any more. |
 | "Your changes are saved. The drive picks them up when it's free" | A file is open or a zip is being unpacked. Close it, or click **Restart now**. |
 | "Google hasn't verified this app" | Expected: **Advanced → Go to GDriveMount → Allow**. |
+| A file copied with Finder isn't on Google Drive | Look under **Transfers**: it may still be going up, or the drive may be full. |
 | A video buffers | Click **Optimize IINA**; in Movist turn off seek-bar thumbnails; check nothing else is using your bandwidth. |
 
 ## 8. Project layout
 
 | Path | What |
 |---|---|
-| `app/Sources/` | The SwiftUI app. `ISAMountApp.swift` (scenes), `AppState.swift` (state and actions), `GoogleAuth.swift` (sign-in), `DriveAPI.swift` / `DriveFiles.swift` (Drive API), `Engine.swift` (launchd agent, status, refresh, unzip jobs, FUSE-T), `FileBrowser.swift` + `BrowserStore.swift` (the file browser), `Uploads.swift` (the upload queue), `MainWindow.swift` / `Browser.swift` / `MenuPanel.swift` (setup, settings, menu bar), `LegacyNames.swift` (moves an older install's files over) |
+| `app/Sources/` | The SwiftUI app. `ISAMountApp.swift` (scenes), `AppState.swift` (state and actions), `GoogleAuth.swift` (sign-in), `DriveAPI.swift` / `DriveFiles.swift` (Drive API), `Engine.swift` (launchd agent, status, refresh, unzip jobs, FUSE-T), `FileBrowser.swift` + `BrowserStore.swift` (the file browser), `Uploads.swift` (the upload queue), `Transfers.swift`, `Keeps.swift`, `Watching.swift`, `Sharing.swift`, `Storage.swift`, `AutoUpload.swift` (a page or panel each), `MainWindow.swift` / `Browser.swift` / `MenuPanel.swift` (setup, settings, menu bar), `LegacyNames.swift` (moves an older install's files over) |
 | `app/Info.plist`, `app/tools/makeicon.swift` | App metadata; `makeicon.swift` renders `docs/images/icon.svg` (the one source of the app icon) at build time |
 | `app/checks/` | The app's checks and `try.sh`, which runs them on a spare Mac |
-| `engine/` | The streaming engine (Go). `engine.go` (blocks, streams, scheduler, cache), `drive.go` (Google API), `tree.go` (folders, rename/move/trash), `fs.go` (FUSE), `unzip.go` (unzip on Drive), `control.go` (`/status` and the other addresses on 127.0.0.1:5574), `accounts.go`, `config.go`, `main.go` (starting, mounting, stopping). Tests: `sim_test.go` (the streaming simulator), `e2e_test.go` (a mounted drive), `cloud_test.go` (the stand-in for Google Drive) |
+| `engine/` | The streaming engine (Go). `engine.go` (blocks, streams, scheduler, cache), `drive.go` (Google API), `tree.go` (folders, rename/move/trash), `fs.go` (FUSE), `uploads.go` (files copied in with Finder), `keep.go` (files kept on the Mac), `unzip.go` and `pack.go` (unzip, zip, copy between accounts), `limit.go` (speed limit), `control.go` (`/status` and the other addresses on 127.0.0.1:5574), `accounts.go`, `config.go`, `main.go` (starting, mounting, stopping). Tests: `sim_test.go` (the streaming simulator), `e2e_test.go` (a mounted drive), `cloud_test.go` (the stand-in for Google Drive) |
 | `.github/workflows/check.yml` | Runs all the tests on Linux and on a Mac for every pull request |
 | `build.sh` | Builds the app and the DMG |
 | `docs/images/` | The app icon (`icon.svg`) and the diagrams in this README |

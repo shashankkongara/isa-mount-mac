@@ -1,3 +1,4 @@
+import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -11,15 +12,55 @@ struct Shell: View {
             Sidebar()
                 .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 300)
         } detail: {
-            if store.location.place == .settings {
-                ManageView().navigationTitle("Accounts & Settings")
-            } else {
-                FileBrowserView()
+            switch store.location.place {
+            case .settings: ManageView().navigationTitle("Accounts & Settings")
+            case .watching: WatchingView(store: store)
+            case .kept: KeptView(store: store)
+            case .storage: StorageView()
+            case .transfers: TransfersView()
+            default: FileBrowserView()
             }
         }
-        .onAppear { store.attach(state) }
+        .onAppear {
+            store.attach(state)
+            CopyKeys.watch(store)
+        }
         .onChange(of: state.config.mounts) { store.placesChanged() }
         .onChange(of: state.accounts) { store.placesChanged() }
+        .onChange(of: state.status?.uploads?.landed) { store.finderUploadsLanded() }
+    }
+}
+
+/// ⌘C and ⌘V for files, and the space bar for Quick Look, in the list and in the thumbnails. While text is being
+/// edited or a sheet is open they keep their usual meaning.
+@MainActor
+enum CopyKeys {
+    private static var monitor: Any?
+
+    static func watch(_ store: BrowserStore) {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak store] event in
+            MainActor.assumeIsolated { store.map { handled(event, $0) } ?? false } ? nil : event
+        }
+    }
+
+    private static func handled(_ event: NSEvent, _ store: BrowserStore) -> Bool {
+        let keys = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        guard keys == .command || (keys.isEmpty && event.charactersIgnoringModifiers == " "),
+              let w = event.window, w.identifier?.rawValue.hasPrefix("main") == true, w.attachedSheet == nil,
+              !(w.firstResponder is NSText), store.location.place.showsDrive else { return false }
+        switch event.charactersIgnoringModifiers {
+        case " " where keys.isEmpty && !store.selection.isEmpty && !store.inTrash:
+            if !event.isARepeat { store.quickLook() }
+            return true
+        case "c" where !store.selection.isEmpty && !store.inTrash:
+            store.copy(store.selected)
+            return true
+        case "v" where store.canPasteFiles:
+            store.pasteFiles()
+            return true
+        default: return false
+        }
     }
 }
 
@@ -67,7 +108,13 @@ struct Sidebar: View {
                         Label("Trash", systemImage: "trash").tag(Place.trash(a.id))
                     }
                 }
-                Section {
+                Section("Watch") {
+                    Label("Continue Watching", systemImage: "play.circle").tag(Place.watching)
+                    Label("On This Mac", systemImage: "arrow.down.to.line.circle").tag(Place.kept)
+                }
+                Section("Manage") {
+                    Label("Transfers", systemImage: "arrow.up.arrow.down.circle").tag(Place.transfers)
+                    Label("Storage", systemImage: "chart.pie").tag(Place.storage)
                     Label("Accounts & Settings", systemImage: "gearshape").tag(Place.settings)
                 }
             }
@@ -101,11 +148,7 @@ struct FileBrowserView: View {
         VStack(spacing: 0) {
             PathBar()
             Divider()
-            ForEach(store.unzips) { j in
-                UnzipBanner(store: store, job: j)
-                Divider()
-            }
-            UploadBanner(uploads: .shared)
+            TransferBanner { store.go(.transfers) }
             HStack(spacing: 0) {
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -162,6 +205,7 @@ struct FileBrowserView: View {
                     .help("Show or hide details (⌘I)")
             }
         }
+        .quickLookPreview($store.preview, in: store.previews)
         .sheet(item: $store.prompt) { p in PromptSheet(prompt: p).environmentObject(store).environmentObject(state) }
     }
 
@@ -251,7 +295,7 @@ struct FileTable: View {
         } rows: {
             ForEach(store.rows) { f in
                 TableRow(f)
-                    .draggable(f.id)
+                    .itemProvider { store.dragged(f) }
                     .dropDestination(for: String.self) { ids in
                         if f.isFolder { store.move(ids: ids, into: f.folderID, name: f.name) }
                     }
@@ -271,13 +315,23 @@ struct FileTable: View {
 struct NameCell: View {
     // Passed in: table cells and menus don't inherit environment objects.
     @ObservedObject var store: BrowserStore
+    @ObservedObject private var keeps = Keeps.shared
     let file: DriveFile
+
+    init(store: BrowserStore, file: DriveFile) {
+        self.store = store
+        self.file = file
+    }
 
     var body: some View {
         HStack(spacing: 7) {
             Image(nsImage: FileIcons.icon(for: file)).resizable().frame(width: 18, height: 18)
             Text(file.name).lineLimit(1).truncationMode(.middle)
             if file.starred { Image(systemName: "star.fill").font(.caption2).foregroundStyle(.yellow) }
+            if let k = keeps.keep(of: file, account: store.account?.id) {
+                Image(systemName: k.done ? "arrow.down.circle.fill" : "arrow.down.circle").font(.caption2)
+                    .foregroundStyle(.secondary).help(k.done ? "On this Mac" : "Being kept on this Mac")
+            }
             if file.isShortcut { Image(systemName: "arrowshape.turn.up.right.fill").font(.caption2).foregroundStyle(.secondary) }
         }
         .opacity(store.cut.contains { $0.id == file.id } ? 0.45 : 1)
@@ -293,10 +347,17 @@ struct FileMenu: View {
         let files = store.rows.filter { ids.contains($0.id) }
         if files.isEmpty {
             Button("New Folder…") { store.prompt = .newFolder }.disabled(store.currentFolderID == nil || !store.canWrite)
+            Button("Paste") { store.pasteFiles() }.disabled(!store.canPasteFiles)
             if !store.cut.isEmpty {
                 Button("Move \(store.cut.count) Item\(store.cut.count == 1 ? "" : "s") Here") { store.paste() }
                     .disabled(store.currentFolderID == nil)
             }
+            Button("Auto-Upload a Mac Folder Here…") {
+                if let a = store.account, let id = store.currentFolderID {
+                    AutoUpload.shared.choose(for: a.id, driveID: id, driveName: store.title)
+                }
+            }
+            .disabled(store.currentFolderID == nil || !store.canWrite)
             Button("Refresh") { store.refresh() }
         } else if store.inTrash {
             Button("Put Back") { store.restore(files) }
@@ -314,6 +375,7 @@ struct FileMenu: View {
                     }
                 }
             }
+            Button("Quick Look") { store.selection = ids; store.quickLook() }.disabled(files.allSatisfy(\.isGoogleDoc))
             if let one, store.canUnzip(one) {
                 Button("Unzip to Folder") { store.unzip(one) }
             }
@@ -324,11 +386,19 @@ struct FileMenu: View {
                 Button("Rename \(files.count) Items…") { store.prompt = .batchRename(files) }.disabled(!store.canWrite)
             }
             Button("Move to…") { store.prompt = .moveTo(files) }.disabled(!store.canWrite)
+            Button("Copy") { store.copy(files) }
             Button("Cut") { store.selection = ids; store.cutSelection() }.disabled(!store.canWrite || !store.isFolderView)
             Button("Duplicate") { store.duplicate(files) }.disabled(!store.canWrite || files.allSatisfy(\.isFolder))
+            Button("Put in a Zip") { store.zip(files) }.disabled(!store.canWrite || files.allSatisfy(\.isGoogleDoc))
             Button(files.allSatisfy(\.starred) ? "Remove Star" : "Add Star") { store.toggleStar(files) }
                 .disabled(!store.canWrite)
             Divider()
+            if files.contains(where: { Keeps.shared.keep(of: $0, account: store.account?.id) != nil }) {
+                Button("Remove from This Mac") { store.unkeep(files) }
+            } else {
+                Button("Keep on This Mac") { store.keep(files) }.disabled(files.allSatisfy(\.isGoogleDoc))
+            }
+            if let one { Button("Share…") { store.prompt = .share(one) }.disabled(!store.canWrite) }
             Button("Copy Link") { store.copyLink(files) }
             if let one {
                 Button("Show in Finder") { store.revealInFinder(one) }
@@ -355,7 +425,7 @@ struct FileGrid: View {
                         .onTapGesture(count: 2) { store.open([f.id]) }
                         .onTapGesture { click(f) }
                         .contextMenu { FileMenu(store: store, ids: store.selection.contains(f.id) ? store.selection : [f.id]) }
-                        .draggable(f.id)
+                        .onDrag { store.dragged(f) }
                         .dropDestination(for: String.self) { ids, _ in
                             guard f.isFolder else { return false }
                             store.move(ids: ids, into: f.folderID, name: f.name)
@@ -570,6 +640,8 @@ struct PromptSheet: View {
                 Text(fs.count == 1 ? "Move “\(fs[0].name)” to…" : "Move \(fs.count) Items to…").font(.headline).lineLimit(2)
                 folderPicker
                 buttons("Move Here", disabled: m.path.isEmpty)
+            case .share(let f):
+                SharingPanel(file: f, store: store) { dismiss() }
             }
         }
         .padding(18)
@@ -643,7 +715,7 @@ struct PromptSheet: View {
         switch prompt {
         case .newFolder: m.text = "New Folder"
         case .rename(let f): m.text = f.name
-        case .batchRename: break
+        case .batchRename, .share: break
         case .moveTo:
             // Start where the files are now, so a nearby folder is one click away.
             if store.isFolderView { m.path = store.location.crumbs; loadFolders() }
@@ -658,6 +730,7 @@ struct PromptSheet: View {
         case .moveTo(let fs):
             guard let dest = m.path.last else { return }
             store.move(fs, into: dest.id, name: dest.name)
+        case .share: break
         }
         dismiss()
     }
@@ -707,99 +780,5 @@ struct BrowserCommands: Commands {
             Divider()
             Button(store.grid ? "As List" : "As Thumbnails") { store.grid.toggle() }.keyboardShortcut("1", modifiers: .command)
         }
-    }
-}
-
-/// Uploads under way, and those that didn't make it, across the top of the browser.
-struct UploadBanner: View {
-    @ObservedObject var uploads: Uploads
-
-    var body: some View {
-        if uploads.unfinished > 0 {
-            HStack(spacing: 12) {
-                Image(systemName: "arrow.up.circle").font(.title2).foregroundStyle(.tint)
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Text(uploads.totalFiles == 1 ? "Uploading “\(uploads.active[0].name)”" : "Uploading \(uploads.totalFiles) files")
-                            .font(.headline).lineLimit(1).truncationMode(.middle)
-                        Spacer()
-                        Text(String(format: "%.0f%%", uploads.progress * 100)).font(.headline).monospacedDigit()
-                    }
-                    ProgressView(value: uploads.progress)
-                    Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                }
-                Button("Stop") { uploads.cancelAll() }
-                    .help("Stop uploading. Files that already arrived stay on Google Drive.")
-            }
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(.tint.opacity(0.08))
-            Divider()
-        }
-        if let f = uploads.failed.first {
-            HStack {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                Text((uploads.failed.count == 1 ? "“\(f.name)” wasn't uploaded: "
-                      : "\(uploads.failed.count) uploads failed. “\(f.name)”: ") + (f.failure ?? ""))
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                if !uploads.failed.allSatisfy(\.isFolder) { Button("Try Again") { uploads.retry() } }
-                Button("Dismiss") { uploads.clearFailed() }
-            }
-            .controlSize(.small)
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(.orange.opacity(0.12))
-            Divider()
-        }
-    }
-
-    private var detail: String {
-        var parts = ["\(Fmt.size(uploads.sentBytes)) of \(Fmt.size(uploads.totalBytes))"]
-        if uploads.totalFiles > 1 {
-            parts.append("\(uploads.unfinished) to go")
-            if let now = uploads.active.first(where: { $0.state == .running }) { parts.append(now.name) }
-        }
-        return parts.joined(separator: " · ")
-    }
-}
-
-/// A running unzip, shown across the top of the browser.
-struct UnzipBanner: View {
-    @ObservedObject var store: BrowserStore
-    let job: UnzipJob
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "doc.zipper").font(.title2).foregroundStyle(.tint)
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Text("Unzipping “\(job.zip)”").font(.headline).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    if job.state != "reading" {
-                        Text(String(format: "%.0f%%", job.progress * 100)).font(.headline).monospacedDigit()
-                    }
-                }
-                if job.state == "reading" {
-                    ProgressView().progressViewStyle(.linear)
-                    Text("Reading the zip's contents…").font(.callout).foregroundStyle(.secondary)
-                } else {
-                    ProgressView(value: job.progress)
-                    Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                }
-            }
-            Button("Stop") { store.cancelUnzip(job) }
-                .help("Stop unzipping. Files already unpacked stay in the new folder.")
-        }
-        .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(.tint.opacity(0.08))
-    }
-
-    private var detail: String {
-        var parts = ["\(Fmt.size(job.done)) of \(Fmt.size(job.total))"]
-        let v = store.speed(job)
-        if v > 0 { parts.append("\(Fmt.size(Int64(v)))/s") }
-        if let left = store.timeLeft(job) { parts.append(left) }
-        parts.append("file \(min(job.filesDone + 1, job.files)) of \(job.files)")
-        if let c = job.current { parts.append((c as NSString).lastPathComponent) }
-        return parts.joined(separator: " · ")
     }
 }

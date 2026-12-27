@@ -30,7 +30,7 @@ jobs:
       - name: Unit tests, with the race detector
         run: go test -race -tags nofuse -skip TestSimulated .
       - name: A drive that is really mounted, on a stand-in for Google Drive
-        run: go test -v -run 'TestMountedDrive|TestEngineWaitsForSignIn' .
+        run: go test -v -run 'TestMountedDrive|TestEngineWaitsForSignIn|TestCopyIntoDrive' .
       - name: Streaming simulator
         run: go test -v -tags nofuse -parallel 2 -run TestSimulated .
 
@@ -71,7 +71,7 @@ jobs:
       - run: brew install --cask macos-fuse-t/homebrew-cask/fuse-t
       - name: A drive that is really mounted with FUSE-T, on a stand-in for Google Drive
         working-directory: engine
-        run: go test -v -run 'TestMountedDrive|TestEngineWaitsForSignIn' .
+        run: go test -v -run 'TestMountedDrive|TestEngineWaitsForSignIn|TestCopyIntoDrive' .
       - name: The app, installed and opened, with two pretend accounts
         run: bash app/checks/try.sh
       - uses: actions/upload-artifact@v7

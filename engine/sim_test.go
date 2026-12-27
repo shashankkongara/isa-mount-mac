@@ -154,8 +154,10 @@ func (b *simBody) Read(p []byte) (int, error) {
 	if b.off >= b.end {
 		return 0, io.EOF
 	}
-	const step = 20 * time.Millisecond
-	if err := sleepCtx(b.ctx, step); err != nil {
+	// What 20 ms bring in, or less when the reader has no room for it.
+	speed := b.l.share(b.c)
+	n := max(1, min(int64(speed*0.02), int64(len(p)), b.end-b.off))
+	if err := sleepCtx(b.ctx, time.Duration(float64(n)/speed*float64(time.Second))); err != nil {
 		return 0, err
 	}
 	b.l.mu.Lock()
@@ -168,8 +170,6 @@ func (b *simBody) Read(p []byte) (int, error) {
 		<-b.ctx.Done()
 		return 0, b.ctx.Err()
 	}
-	n := int64(b.l.share(b.c) * step.Seconds())
-	n = max(1, min(n, int64(len(p)), b.end-b.off))
 	fill(p[:n], b.off)
 	b.off += n
 	b.l.mu.Lock()
@@ -415,6 +415,43 @@ func TestSimulatedOutages(t *testing.T) {
 				e.Close()
 				time.Sleep(10 * time.Minute)
 			})
+		})
+	}
+}
+
+// Copying a file to the Mac's own disk reads it front to back, as fast as it comes.
+func TestSimulatedCopy(t *testing.T) {
+	for _, sc := range []struct {
+		name     string
+		lineMB   float64
+		slowOdds float64
+		leastMB  float64 // average speed of the copy; the same line gives up to 15% more or less each run
+	}{
+		{"slow line", 6, 0.15, 5},
+		{"100 MB/s line", 100, 0.15, 75},
+		{"250 MB/s line", 250, 0.15, 120},
+	} {
+		t.Run(strings.ReplaceAll(sc.name, " ", "_"), func(t *testing.T) {
+			t.Parallel()
+			var speeds float64
+			const seeds = 4
+			for seed := int64(1); seed <= seeds; seed++ {
+				size := int64(min(sc.lineMB*20, 2500)) * mb
+				simulate(t, seed, newLink(seed, sc.lineMB, sc.slowOdds), func(f *File, _ *playback) {
+					buf := make([]byte, mb)
+					begin := time.Now()
+					for off := int64(0); off < size; off += mb {
+						if n, err := f.ReadAt(buf, off); n != mb || err != nil || !right(buf, off) {
+							t.Fatalf("read @%d MB: n=%d err=%v", off/mb, n, err)
+						}
+					}
+					speeds += float64(size/mb) / time.Since(begin).Seconds()
+				})
+			}
+			t.Logf("%-16s copies at %.0f MB/s", sc.name, speeds/seeds)
+			if speeds/seeds < sc.leastMB {
+				t.Errorf("copies at %.0f MB/s, want at least %.0f", speeds/seeds, sc.leastMB)
+			}
 		})
 	}
 }

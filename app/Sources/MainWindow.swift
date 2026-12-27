@@ -222,6 +222,8 @@ struct ManageView: View {
                 if state.mounted { sidebarTip }
             }
 
+            AutoUploadSection()
+
             AppearanceSection()
 
             Section("Settings") {

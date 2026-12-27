@@ -1,12 +1,13 @@
 import Foundation
 
-/// Files and folders on their way from the Mac to Google Drive: three files at a
-/// time, the rest wait their turn. They run in the app, not in the engine.
+/// Files and folders dropped into the window, on their way to Google Drive: five at
+/// a time, the rest wait their turn. They run in the app; what is copied in with
+/// Finder goes up from the engine.
 @MainActor
 final class Uploads: ObservableObject {
     static let shared = Uploads()
 
-    enum State: Equatable { case waiting, running, failed(String) }
+    enum State: Equatable { case waiting, running, paused, failed(String) }
 
     struct Item: Identifiable {
         let id = UUID()
@@ -17,6 +18,8 @@ final class Uploads: ObservableObject {
         var sent: Int64 = 0
         var state = State.waiting
         var isFolder = false
+        let control = UploadControl()
+        var ended: (() -> Void)? // it arrived, or was stopped by hand
 
         var name: String { url.lastPathComponent }
         var failure: String? { if case .failed(let why) = state { return why } else { return nil } }
@@ -53,24 +56,59 @@ final class Uploads: ObservableObject {
         pump()
     }
 
+    /// One file, with a word when it's done with.
+    func add(file: URL, to parent: String, api: DriveAPI, ended: @escaping () -> Void) {
+        enqueue(file, to: parent, api: api)
+        items[items.count - 1].ended = ended
+        pump()
+    }
+
     func cancel(_ id: UUID) {
-        if let t = tasks[id] { t.cancel() } else { items.removeAll { $0.id == id } }
+        if let t = tasks[id] { t.cancel() } else { drop { $0.id == id } }
+    }
+
+    private func drop(_ gone: (Item) -> Bool) {
+        let them = items.filter(gone)
+        items.removeAll(where: gone)
+        them.forEach { $0.ended?() }
     }
 
     func cancelAll() {
-        items.removeAll { $0.state == .waiting }
+        drop { ($0.state == .waiting || $0.state == .paused) && tasks[$0.id] == nil }
         for t in tasks.values { t.cancel() }
     }
 
-    func retry() {
-        for i in items.indices where items[i].failure != nil && !items[i].isFolder {
+    /// Pauses one upload, or all of them. Google keeps what it has.
+    func pause(_ id: UUID? = nil) {
+        for i in items.indices where (id == nil || items[i].id == id) && (items[i].state == .waiting || items[i].state == .running) {
+            items[i].state = .paused
+            items[i].control.pause()
+        }
+        pump()
+    }
+
+    func resume(_ id: UUID? = nil) {
+        for i in items.indices where (id == nil || items[i].id == id) && items[i].state == .paused {
+            items[i].state = tasks[items[i].id] == nil ? .waiting : .running
+            items[i].control.resume()
+        }
+        pump()
+    }
+
+    /// Running uploads start their next piece at the new speed.
+    func limitChanged() {
+        for i in items where i.state == .running { i.control.interrupt() }
+    }
+
+    func retry(_ id: UUID? = nil) {
+        for i in items.indices where (id == nil || items[i].id == id) && items[i].failure != nil && !items[i].isFolder {
             items[i].state = .waiting
             items[i].sent = 0
         }
         pump()
     }
 
-    func clearFailed() { items.removeAll { $0.failure != nil } }
+    func clearFailed() { drop { $0.failure != nil } }
 
     private static func isFolder(_ u: URL) -> Bool {
         (try? u.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
@@ -104,7 +142,7 @@ final class Uploads: ObservableObject {
     }
 
     private func pump() {
-        var free = 3 - tasks.count
+        var free = 5 - items.filter { $0.state == .running }.count
         for item in items where item.state == .waiting && free > 0 {
             start(item)
             free -= 1
@@ -112,6 +150,8 @@ final class Uploads: ObservableObject {
         if active.isEmpty && folders == 0 {
             doneFiles = 0
             doneBytes = 0
+        }
+        if folders == 0 && !items.contains(where: { $0.state == .waiting || $0.state == .running }) {
             if let a = awake { ProcessInfo.processInfo.endActivity(a); awake = nil }
         } else if awake == nil {
             awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled],
@@ -124,16 +164,16 @@ final class Uploads: ObservableObject {
         update(id) { $0.state = .running }
         tasks[id] = Task {
             do {
-                let file = try await item.api.upload(item.url, to: item.parent) { sent in
+                let file = try await item.api.upload(item.url, to: item.parent, control: item.control) { sent in
                     Task { @MainActor in self.moved(id, to: sent) }
                 }
                 doneFiles += 1
                 doneBytes += item.size
-                items.removeAll { $0.id == id }
+                drop { $0.id == id }
                 arrived?(file, item.parent)
             } catch {
                 if error is CancellationError || (error as? URLError)?.code == .cancelled {
-                    items.removeAll { $0.id == id }
+                    drop { $0.id == id }
                 } else {
                     update(id) { $0.state = .failed(error.localizedDescription) }
                 }
@@ -152,5 +192,68 @@ final class Uploads: ObservableObject {
         // Every change redraws the banner: a step of 1% will do.
         guard abs(sent - items[i].sent) >= max(1, items[i].size / 100) || sent == items[i].size else { return }
         items[i].sent = sent
+    }
+}
+
+/// The speed limit for transfers. The engine counts, also for what the app sends.
+enum SpeedLimit {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var rate: Int64 = 0
+
+    static func set(mb: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        rate = Int64(mb) << 20
+    }
+
+    /// Bytes per second, or 0.
+    static var current: Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return rate
+    }
+
+    static func wait(for bytes: Int64) async {
+        do { try await Engine.ask("limit/take", ["bytes": String(bytes)], timeout: 60) } catch {
+            try? await Task.sleep(nanoseconds: 1_000_000_000) // no engine to ask: a piece is about a second's worth
+        }
+    }
+}
+
+/// Pauses an upload, or makes it start a new request, from outside its task.
+final class UploadControl: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isPaused = false
+    private var broken = false
+    private var line: URLSession?
+
+    private func locked<T>(_ f: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return f()
+    }
+
+    var paused: Bool { locked { isPaused } }
+    func use(_ s: URLSession?) { locked { line = s } }
+    func resume() { locked { isPaused = false } }
+
+    func pause() {
+        locked { isPaused = true }
+        interrupt()
+        // A request that was just about to start is caught the second time.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1) { if self.paused { self.interrupt() } }
+    }
+
+    /// Ends the request under way; the upload carries on with a new one.
+    func interrupt() {
+        let s = locked { broken = true; return line }
+        s?.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
+    }
+
+    /// Whether the last request was ended from here.
+    func wasInterrupted() -> Bool { locked { defer { broken = false }; return broken } }
+
+    func waitWhilePaused() async {
+        while paused && !Task.isCancelled { try? await Task.sleep(nanoseconds: 200_000_000) }
     }
 }

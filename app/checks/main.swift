@@ -180,6 +180,27 @@ func run() async {
     store.move(ids: ["film5"], into: state.config.mounts[1])
     expect(store.message?.contains("another Google account") == true, "dragging to another account explains itself: \(store.message ?? "-")")
 
+    print("Copy and paste")
+    expect(await until { store.rows.count == 8 && !store.loading }, "the window has caught up")
+    store.copy([store.file("film0")!])
+    let board = NSPasteboard.general
+    expect(await until { store.message?.hasPrefix("Copied") == true }, "Copy says so: \(store.message ?? "-")")
+    let onBoard = (board.readObjects(forClasses: [NSURL.self], options: nil) as? [URL])?.first
+    let bytes = onBoard.flatMap { (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.size] as? Int }
+    expect(bytes == 40 << 20, "Finder can paste the film: \(onBoard?.lastPathComponent ?? "nothing")")
+    store.goUp()
+    expect(await until { store.rows.contains { $0.id == "seen" } && !store.loading }, "in My Drive")
+    store.enter(store.file("seen")!)
+    expect(await until { store.rows.isEmpty && !store.loading && store.currentFolderID == "seen" }, "in the empty folder")
+    store.pasteFiles()
+    expect(await eventually(1) { try await api.contents(of: "seen").count }, "pasting there makes a copy")
+    expect((try? await api.contents(of: "films").count) == 8, "and the film stays where it was")
+    store.undo()
+    expect(await eventually(0) { try await api.contents(of: "seen").count }, "undo takes the copy away")
+    store.goBack()
+    store.goBack()
+    expect(await until { store.rows.count == 8 && !store.loading }, "back in Films")
+
     print("Uploads")
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("isa-mount-checks-\(getpid())")
     let season = dir.appendingPathComponent("Season 1")
@@ -209,6 +230,96 @@ func run() async {
         let url = await store.localURL(for: b)
         expect(url.flatMap { try? Data(contentsOf: $0) } == big, "and reads back the same through the mounted drive")
     } else { expect(false, "big.bin is there") }
+
+    print("Pause and the speed limit")
+    let start = (try? await api.contents(of: "films").count) ?? 0
+    state.setLimit(5)
+    store.upload([dir.appendingPathComponent("big.bin")])
+    expect(await until { up.sentBytes > 4 << 20 }, "40 MB start going up at 5 MB/s")
+    up.pause()
+    try? await Task.sleep(nanoseconds: 1_500_000_000)
+    let held = up.sentBytes
+    try? await Task.sleep(nanoseconds: 1_500_000_000)
+    expect(up.sentBytes == held && held < 40 << 20, "Pause holds it at \(held >> 20) MB")
+    expect(await until { Transfers.shared.rows.contains { $0.state == .paused } }, "and the list of transfers shows it")
+    store.go(.transfers)
+    await picture("transfers", shell, width: 1120, height: 560)
+    store.goBack()
+    state.setLimit(0)
+    up.resume()
+    expect(await eventually(start + 1) { try await api.contents(of: "films").count }, "Resume sends the rest")
+    expect(await until { up.items.isEmpty }, "and it is done")
+
+    print("Keep on this Mac")
+    expect(await until { store.rows.count >= 8 && !store.loading }, "in Films")
+    let keeps = Keeps.shared
+    store.keep([store.file("film1")!])
+    expect(await until(60) { keeps.items.first?.done == true }, "a film is downloaded: \(keeps.items.first?.state ?? store.message ?? "-")")
+    let copy = keeps.copy(of: store.file("film1")!, account: anna.id)
+    let original = await store.localURL(for: store.file("film1")!)
+    expect(copy != nil && original != nil && FileManager.default.contentsEqual(atPath: copy!.path, andPath: original!.path), "and is the same as on Drive")
+    store.go(.kept)
+    await picture("on this mac", shell, width: 1120, height: 560)
+    keeps.update(nil)
+    expect(keeps.items.first?.done == true, "the list is there without the engine too")
+    keeps.remove(keeps.items[0])
+    expect(await until { keeps.items.isEmpty && copy.map { !FileManager.default.fileExists(atPath: $0.path) } ?? false }, "Remove deletes the copy")
+    store.goBack()
+    expect(await until { store.file("film1") != nil && !store.loading }, "back in Films")
+
+    print("Continue watching")
+    let names7 = ["Show E10.mkv", "Show E9.mkv", "Show E11.mkv", "notes.txt"].map { DriveFile(id: $0, name: $0, mime: "") }
+    expect(Watching.next(after: "Show E9.mkv", in: names7)?.name == "Show E10.mkv", "episode 10 comes after 9")
+    expect(Watching.next(after: "Show E11.mkv", in: names7) == nil, "and nothing after the last")
+
+    print("Storage")
+    typealias Entry = StorageReport.Entry
+    let report = StorageReport(root: "r", [
+        Entry(id: "a", name: "A", isFolder: true, size: 0, parent: "r", md5: nil),
+        Entry(id: "b", name: "B", isFolder: true, size: 0, parent: "a", md5: nil),
+        Entry(id: "1", name: "one", isFolder: false, size: 70, parent: "b", md5: "x"),
+        Entry(id: "2", name: "two", isFolder: false, size: 70, parent: "r", md5: "x"),
+        Entry(id: "3", name: "three", isFolder: false, size: 90, parent: "a", md5: "y"),
+    ])
+    expect(report.total == 230 && report.inside("r").map(\.id) == ["a", "2"] && report.sizes["a"] == 160, "folders count what is below them")
+    expect(report.biggest.map(\.id) == ["3", "1", "2"] || report.biggest.map(\.id) == ["3", "2", "1"], "the biggest file is first")
+    expect(report.twins.map { Set($0.map(\.id)) } == [["1", "2"]] && report.wasted == 70, "the same content is found twice")
+    expect(report.path(to: report.entries["1"]!)?.map(\.id) == ["a", "b"], "and where it is")
+
+    print("Copy to another account, and a zip")
+    store.copy([store.file("film0")!])
+    expect(await until { store.message?.hasPrefix("Copied") == true }, "copied")
+    store.zip([store.file("film0")!])
+    expect(await eventually(true, within: 60) { try await api.contents(of: "films").contains { $0.name.hasSuffix(".zip") && $0.size > 40 << 20 } }, "a zip is made next to the film")
+
+    print("Auto-upload")
+    let auto = AutoUpload(store: UserDefaults(suiteName: "isa-mount-checks")!)
+    auto.api = { $0 == anna.id ? api : nil }
+    let inbox = dir.appendingPathComponent("Inbox")
+    try! FileManager.default.createDirectory(at: inbox.appendingPathComponent("Sub"), withIntermediateDirectories: true)
+    try! Data("old".utf8).write(to: inbox.appendingPathComponent("old.txt"))
+    auto.add(inbox, account: anna.id, driveID: "seen", driveName: "Seen")
+    try! Data("new".utf8).write(to: inbox.appendingPathComponent("new.txt"))
+    try! Data("deep".utf8).write(to: inbox.appendingPathComponent("Sub/deep.txt"))
+    await auto.look()
+    await auto.look()
+    expect(await eventually(["Sub", "new.txt"]) { try await api.contents(of: "seen").map(\.name).sorted() }, "new files go up, the old one doesn't")
+    expect(await until { up.items.isEmpty }, "and the queue is empty")
+    await auto.look()
+    await auto.look()
+    expect(up.items.isEmpty && auto.problems.isEmpty, "each goes up once")
+    UserDefaults(suiteName: "isa-mount-checks")!.removePersistentDomain(forName: "isa-mount-checks")
+    store.go(.settings)
+    store.goBack()
+    expect(await until { store.file("film1") != nil && !store.loading }, "back in Films")
+
+    print("Dragging out")
+    var provider = store.dragged(store.file("film1")!)
+    expect(await until {
+        provider = store.dragged(store.file("film1")!)
+        return provider.hasItemConformingToTypeIdentifier("public.file-url")
+    }, "a drag carries the file: \(provider.registeredTypeIdentifiers)")
+    expect(provider.canLoadObject(ofClass: NSString.self), "and its ID, for a move inside the window")
 
     await trouble("/upload", 403, 1)
     store.upload([dir.appendingPathComponent("empty.txt")])

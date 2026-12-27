@@ -80,7 +80,10 @@ func (g *fakeGoogle) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", "http://"+r.Host+"/session/"+sid)
 	case r.Method == "PUT" && strings.HasPrefix(r.URL.Path, "/session/"):
 		s := g.sessions[strings.TrimPrefix(r.URL.Path, "/session/")]
-		body, _ := io.ReadAll(r.Body)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return // the upload was called off halfway
+		}
 		cr := r.Header.Get("Content-Range")
 		if !strings.HasPrefix(cr, "bytes */") {
 			var a, b, tot int64

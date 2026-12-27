@@ -240,9 +240,15 @@ extension DriveAPI {
     func duplicate(_ file: DriveFile) async throws -> DriveFile {
         let base = (file.name as NSString).deletingPathExtension
         let ext = (file.name as NSString).pathExtension
-        let name = ext.isEmpty ? "\(base) copy" : "\(base) copy.\(ext)"
-        let f = try await call("POST", "files/\(file.id)/copy", ["fields": Self.fileFields, "supportsAllDrives": "true"],
-                               body: ["name": name])
+        return try await copy(file, named: ext.isEmpty ? "\(base) copy" : "\(base) copy.\(ext)", into: nil)
+    }
+
+    /// Google makes the copy itself: nothing is downloaded. Without a folder it goes next to the original.
+    func copy(_ file: DriveFile, named name: String, into folder: String?) async throws -> DriveFile {
+        var body: [String: Any] = ["name": name]
+        if let folder { body["parents"] = [folder] }
+        let f = try await call("POST", "files/\(file.targetID ?? file.id)/copy",
+                               ["fields": Self.fileFields, "supportsAllDrives": "true"], body: body)
         guard let d = Self.parse(f) else { throw APIError.http(0, "unexpected reply") }
         return d
     }
@@ -265,12 +271,17 @@ extension DriveAPI {
     }
 
     /// Uploads a local file into a Drive folder, reporting the bytes that arrived.
-    /// It goes up in pieces: after a dropped connection it carries on from what
-    /// Google already has. Cancelling the task ends it, and leaves nothing on Drive.
-    func upload(_ local: URL, to parent: String, progress: @escaping @Sendable (Int64) -> Void) async throws -> DriveFile {
+    /// All of it goes in one request, so nothing waits between pieces; after a dropped
+    /// connection it carries on from what Google already has, in large pieces. Cancelling the task ends it, and leaves nothing on Drive.
+    func upload(_ local: URL, to parent: String, control: UploadControl = UploadControl(),
+                progress: @escaping @Sendable (Int64) -> Void) async throws -> DriveFile {
         let file = try FileHandle(forReadingFrom: local)
         defer { try? file.close() }
         let size = Int64(try file.seekToEnd())
+        // A connection of its own: on the shared one all uploads would divide the speed of one.
+        let line = URLSession(configuration: .ephemeral)
+        control.use(line)
+        defer { control.use(nil); line.finishTasksAndInvalidate() }
 
         var c = URLComponents(string: Google.api + "/upload/drive/v3/files")!
         c.queryItems = [.init(name: "uploadType", value: "resumable"), .init(name: "supportsAllDrives", value: "true"),
@@ -286,19 +297,34 @@ extension DriveAPI {
             throw APIError.uploadLost
         }
 
-        let piece: Int64 = 16 << 20 // Google wants multiples of 256 KB
         var sent: Int64 = 0
         var failures = 0
         var ask = false // after a failure: ask how much arrived
+        var whole = size > 0 // the first try sends everything
         var lastOut = false // the last piece was sent, so the file may be there before we hear of it
         while true {
             if Task.isCancelled {
                 if lastOut { await takeBack(file, size: size, session: session) }
                 throw CancellationError()
             }
+            if control.paused {
+                await control.waitWhilePaused()
+                ask = true
+                continue
+            }
+            // Google wants multiples of 256 KB. With a speed limit a piece is a second's worth.
+            let limit = SpeedLimit.current
+            let piece: Int64 = limit > 0 ? max(1, min(64 << 20, limit) >> 18) << 18 : 64 << 20
+            if limit > 0 {
+                whole = false
+                if !ask { await SpeedLimit.wait(for: min(piece, size - sent)) }
+            }
             do {
-                if !ask { lastOut = sent + piece >= size }
-                switch try await putPiece(of: file, size: size, from: ask ? nil : sent, piece: piece, to: session, progress: progress) {
+                if !ask { lastOut = whole || sent + piece >= size }
+                let all = whole ? local : nil
+                whole = false
+                switch try await putPiece(of: file, size: size, from: ask ? nil : sent, piece: piece, all: all, to: session,
+                                          over: line, progress: progress) {
                 case .finished(let f):
                     if Task.isCancelled { continue } // stopped just as it arrived
                     progress(size)
@@ -311,8 +337,12 @@ extension DriveAPI {
                 }
             } catch {
                 let passing = (error as? APIError)?.passing ?? (error as? URLError).map { $0.code != .cancelled } ?? false
-                failures += 1
                 if Task.isCancelled { continue }
+                if control.wasInterrupted() {
+                    ask = true
+                    continue
+                }
+                failures += 1
                 guard passing, failures <= 10 else { throw error }
                 ask = true
                 try? await Self.pause(failures) // ends at once when it's stopped
@@ -340,14 +370,17 @@ extension DriveAPI {
 
     private enum PieceResult { case finished(DriveFile), has(Int64) }
 
-    /// Sends the piece that starts at `from`; nil only asks how much Google has.
-    private func putPiece(of file: FileHandle, size: Int64, from: Int64?, piece: Int64, to session: URL,
+    /// Sends the piece that starts at `from`, or `all` of the file; without either it only asks how much Google has.
+    private func putPiece(of file: FileHandle, size: Int64, from: Int64?, piece: Int64, all: URL? = nil, to session: URL,
+                          over line: URLSession = .shared,
                           timeout: TimeInterval = 120, progress: @escaping @Sendable (Int64) -> Void) async throws -> PieceResult {
         var put = URLRequest(url: session)
         put.httpMethod = "PUT"
         put.timeoutInterval = timeout
         var body = Data()
-        if let from, size > 0 {
+        if all != nil {
+            put.setValue("bytes 0-\(size - 1)/\(size)", forHTTPHeaderField: "Content-Range")
+        } else if let from, size > 0 {
             try file.seek(toOffset: UInt64(from))
             body = try file.read(upToCount: Int(min(piece, size - from))) ?? Data()
             guard !body.isEmpty else { throw CocoaError(.fileReadUnknown) } // it was cut short meanwhile
@@ -356,8 +389,12 @@ extension DriveAPI {
             put.setValue("bytes */\(size)", forHTTPHeaderField: "Content-Range")
         }
         let base = from ?? 0
-        let (data, resp) = try await URLSession.shared.upload(for: put, from: body,
-                                                              delegate: UploadProgress { progress(base + $0) })
+        let report = UploadProgress { progress(base + $0) }
+        let (data, resp) = if let all {
+            try await line.upload(for: put, fromFile: all, delegate: report)
+        } else {
+            try await line.upload(for: put, from: body, delegate: report)
+        }
         guard let http = resp as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         switch http.statusCode {
         case 200, 201:
