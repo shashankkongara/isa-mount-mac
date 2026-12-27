@@ -99,6 +99,9 @@ Installed on the Mac:
   waits until the agent is unloaded and tries again.
 - **My Drive's ID is "root" in every account:** identify a picked item by account + ID
   (`MountItem.id`), never by Drive's ID alone.
+- **Stop during an upload's last piece** (fixed 2026-12-27): Google may have the whole file before the app hears
+  of it, so the file stayed on Drive. `upload` now asks the session afterwards and trashes the file (`takeBack`).
+  On the stand-in 1 GB goes up in a second: a check that stops an upload needs `trouble("slow", ms, times)`.
 - **Measure streaming changes with the simulator before touching the user's Mac.** Four kinds of
   line, virtual time, half a minute to run: `go test -v -tags nofuse -run TestSimulated .`. It prints
   start/seek times and buffering per minute, and fails when they get worse. Run it before and after a change.
