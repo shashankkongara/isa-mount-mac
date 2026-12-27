@@ -254,7 +254,8 @@ func (c *cloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // receive takes a piece of an upload. When there is trouble for "session", Google
-// keeps only half of the piece and the answer gets lost.
+// keeps only half of the piece and the answer gets lost. Trouble for "slow" makes
+// every answer that many milliseconds late.
 func (c *cloud) receive(w http.ResponseWriter, r *http.Request) {
 	u := c.uploads[strings.TrimPrefix(r.URL.Path, "/session/")]
 	if u == nil {
@@ -283,6 +284,19 @@ func (c *cloud) receive(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		u.file.data = append(u.file.data, body...)
+		if int64(len(u.file.data)) == u.size { // there from now on, also if nobody hears the answer
+			u.file.Size = u.size
+			c.accounts[u.acct][u.file.ID] = u.file
+		}
+		for i := range c.trouble {
+			if t := &c.trouble[i]; t.times > 0 && t.part == "slow" {
+				t.times--
+				c.mu.Unlock()
+				time.Sleep(time.Duration(t.code) * time.Millisecond)
+				c.mu.Lock()
+				break
+			}
+		}
 	}
 	if got := int64(len(u.file.data)); got < u.size {
 		if got > 0 {

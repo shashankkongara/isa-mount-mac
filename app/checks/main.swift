@@ -217,12 +217,18 @@ func run() async {
     expect(await until { up.items.isEmpty }, "and goes up on the second try")
     let before = (try? await api.contents(of: "films").count) ?? 0
     try! Data(count: 1 << 30).write(to: dir.appendingPathComponent("huge.bin"))
+    await trouble("slow", 1000, 200) // or a fast Mac is done before Stop is pressed
     store.upload([dir.appendingPathComponent("huge.bin")])
     expect(await until { up.progress > 0.02 }, "a 1 GB upload starts")
     await picture("uploading", shell, width: 1120, height: 700)
     up.cancelAll()
     expect(await until { up.items.isEmpty }, "Stop ends it")
     expect((try? await api.contents(of: "films").count) == before, "and leaves nothing on Drive")
+    store.upload([dir.appendingPathComponent("big.bin")])
+    expect(await until { up.progress == 1 }, "another is sent to the last byte, but not confirmed")
+    up.cancelAll()
+    expect(await until { up.items.isEmpty }, "Stop ends that one too")
+    expect((try? await api.contents(of: "films").count) == before, "and it doesn't stay on Drive")
     try? FileManager.default.removeItem(at: dir)
 
     print("Settings while a film is open")

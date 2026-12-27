@@ -290,11 +290,17 @@ extension DriveAPI {
         var sent: Int64 = 0
         var failures = 0
         var ask = false // after a failure: ask how much arrived
+        var lastOut = false // the last piece was sent, so the file may be there before we hear of it
         while true {
-            try Task.checkCancellation()
+            if Task.isCancelled {
+                if lastOut { await takeBack(file, size: size, session: session) }
+                throw CancellationError()
+            }
             do {
+                if !ask { lastOut = sent + piece >= size }
                 switch try await putPiece(of: file, size: size, from: ask ? nil : sent, piece: piece, to: session, progress: progress) {
                 case .finished(let f):
+                    if Task.isCancelled { continue } // stopped just as it arrived
                     progress(size)
                     return f
                 case .has(let n):
@@ -306,21 +312,40 @@ extension DriveAPI {
             } catch {
                 let passing = (error as? APIError)?.passing ?? (error as? URLError).map { $0.code != .cancelled } ?? false
                 failures += 1
+                if Task.isCancelled { continue }
                 guard passing, failures <= 10 else { throw error }
                 ask = true
-                try await Self.pause(failures)
+                try? await Self.pause(failures) // ends at once when it's stopped
             }
         }
+    }
+
+    /// Stopped while the last piece was on its way: if Google has the whole file by
+    /// now, it goes to the trash. Runs on its own, because the upload's task has ended.
+    private func takeBack(_ file: FileHandle, size: Int64, session: URL) async {
+        await Task {
+            for attempt in 1...3 {
+                switch try? await putPiece(of: file, size: size, from: nil, piece: 0, to: session, timeout: 10, progress: { _ in }) {
+                case .finished(let f):
+                    if (try? await setTrashed(f.id, true)) != nil { return }
+                case .has(let n) where n < size:
+                    return // not all of it arrived, so there is no file
+                default:
+                    break
+                }
+                try? await Self.pause(attempt)
+            }
+        }.value
     }
 
     private enum PieceResult { case finished(DriveFile), has(Int64) }
 
     /// Sends the piece that starts at `from`; nil only asks how much Google has.
     private func putPiece(of file: FileHandle, size: Int64, from: Int64?, piece: Int64, to session: URL,
-                          progress: @escaping @Sendable (Int64) -> Void) async throws -> PieceResult {
+                          timeout: TimeInterval = 120, progress: @escaping @Sendable (Int64) -> Void) async throws -> PieceResult {
         var put = URLRequest(url: session)
         put.httpMethod = "PUT"
-        put.timeoutInterval = 120
+        put.timeoutInterval = timeout
         var body = Data()
         if let from, size > 0 {
             try file.seek(toOffset: UInt64(from))
